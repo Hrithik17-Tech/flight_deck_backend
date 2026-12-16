@@ -79,7 +79,7 @@ export function registerRadarRoutes(app: FastifyInstance, deps: RadarDeps): void
 
   const audit = (req: FastifyRequest, entry: Omit<AuditEntry, 'userId' | 'username' | 'ip'>) => {
     const user = userOf(req);
-    return writeAudit(db, { ...entry, userId: user.id, username: user.username, ip: req.ip }).catch((err: unknown) => req.log.error({ err }, 'audit write failed'));
+    return writeAudit(db, { ...entry, userId: user.id, username: user.username, ip: req.clientIp }).catch((err: unknown) => req.log.error({ err }, 'audit write failed'));
   };
 
   const needOpenWebUI = (): OpenWebUIClient => {

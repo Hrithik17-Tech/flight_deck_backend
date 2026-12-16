@@ -15,6 +15,20 @@ export function registerAdminRoutes(app: FastifyInstance, deps: { db: Db; guards
 
   app.get('/api/admin/users', { preHandler: guards.requireSuperAdmin }, async () => ok({ users: await listAccounts(db) }));
 
+  /** What the API sees for the caller: to check that the visitor's real address comes through. */
+  app.get('/api/admin/whoami', { preHandler: guards.requireSuperAdmin }, async (req) => {
+    const h = (name: string): string | null => {
+      const v = req.headers[name];
+      return typeof v === 'string' ? v.slice(0, 300) : null;
+    };
+    return ok({
+      clientIp: req.clientIp,
+      proxyIp: req.ip,
+      chain: req.ips ?? [],
+      headers: { 'cf-connecting-ip': h('cf-connecting-ip'), 'true-client-ip': h('true-client-ip'), 'x-forwarded-for': h('x-forwarded-for'), 'x-real-ip': h('x-real-ip') },
+    });
+  });
+
   app.get('/api/admin/audit', { preHandler: guards.requireSuperAdmin }, async (req) => {
     const q = AuditQuery.safeParse(req.query);
     if (!q.success) throw new HttpError(400, 'bad_request', 'limit must be 1–500.');

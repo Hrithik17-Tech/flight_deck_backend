@@ -69,6 +69,12 @@ export async function reserveLoginAttempt(db: Queryable, id: number, maxFailures
 }
 
 /** The booked attempt had a wrong password. At the limit the account locks for lockMs and the count starts again. */
+/** The stored hash for one active account, to check its current password. */
+export async function findPasswordHash(db: Queryable, id: number): Promise<string | null> {
+  const { rows } = await db.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1 AND active', [id]);
+  return rows[0]?.password_hash ?? null;
+}
+
 export async function recordFailedLogin(db: Queryable, id: number, maxFailures: number, lockMs: number): Promise<{ locked: boolean }> {
   const { rows } = await db.query<{ locked: boolean }>(
     `UPDATE users SET

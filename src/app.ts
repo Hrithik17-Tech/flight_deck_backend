@@ -7,6 +7,7 @@ import { makeGuards } from './auth/guard.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import type { Config } from './config.js';
 import type { Db } from './db/db.js';
+import { clientIpOf } from './http/clientIp.js';
 import { fail, HttpError, ok } from './http/envelope.js';
 import type { OpenWebUIClient } from './radar/openWebUI.js';
 import type { ProjectMemoryClient } from './radar/projectMemory.js';
@@ -44,6 +45,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     bodyLimit: BODY_LIMIT,
   });
 
+  // The visitor's address, worked out once, before the rate limit and every handler use it.
+  app.decorateRequest('clientIp', '');
+  app.addHook('onRequest', async (req) => {
+    req.clientIp = clientIpOf(req, config.clientIpHeader);
+  });
+
   await app.register(helmet, { global: true });
   await app.register(cors, {
     // Only the FlightDeck app's own address(es). Requests with no Origin (curl, health checks) carry no browser credentials anyway.
@@ -56,6 +63,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     global: true,
     max: 300,
     timeWindow: '1 minute',
+    keyGenerator: (req) => req.clientIp || req.ip,
     errorResponseBuilder: (_req, ctx) => ({ statusCode: ctx.statusCode, ...fail('rate_limited', `Too many requests. Try again in ${Math.ceil(ctx.ttl / 1000)} seconds.`) }),
   });
 

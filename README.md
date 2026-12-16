@@ -33,12 +33,14 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `POST /api/auth/login` | anyone | Takes `{ username, password }` and returns `{ token, expiresAt, user }`. |
 | `GET /api/auth/me` | signed in | Returns the account behind the token. |
 | `POST /api/auth/logout` | signed in | Ends this session. |
+| `POST /api/auth/password` | signed in | Takes `{ currentPassword, newPassword }`. Changes your own password, keeps this session and signs out the others. A wrong current password gets a 403 (the app stays signed in); after 5 wrong tries the form waits 15 minutes. |
 | `GET /api/radar/agents` | super admin | Lists which Radar agents Open WebUI has (`ready`, `missing`). |
 | `POST /api/radar/agents/ask` | super admin | Takes `{ agent, prompt }` and returns `{ text }`. Only the four Radar agent ids are accepted. |
 | `POST /api/radar/memory/ask` | super admin | Takes `{ agent, ideas[1–3], task? }`. It asks every project and returns the combined answer with `verdict`, `confidence` and `failed`. |
 | `GET /api/radar/memory/status` | super admin | Says how fresh each project's memory is (`graph_freshness`, no AI). |
 | `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
-| `GET /api/admin/audit?limit=50` | super admin | Shows recent sign-ins and Radar calls. |
+| `GET /api/admin/audit?limit=50` | super admin | Shows recent sign-ins, password changes and Radar calls. |
+| `GET /api/admin/whoami` | super admin | Shows the address the API sees for you and the proxy headers, to check the visitor address comes through. |
 
 ### How the Radar uses the project memory guide
 
@@ -63,8 +65,11 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
   single address therefore cannot lock an account for everyone. After 10 wrong passwords within an
   hour from anywhere, the account itself locks for 15 minutes. Login is also capped at 10 tries a
   minute per address, and only two password checks run at a time.
-- Every sign-in, failed sign-in and Radar call is written to `audit_log`. The log never stores
-  passwords, tokens or prompts.
+- Everyone can change their own password from the app (seat menu → Change password). A new password
+  needs 12+ characters, must not contain the username, and must not be a common one like `Admin@1234`.
+  The rules are in `src/auth/passwordRules.ts`; the app keeps a copy to explain them before sending.
+- Every sign-in, failed sign-in, password change and Radar call is written to `audit_log`. The log never
+  stores passwords, tokens or prompts.
 
 ---
 
@@ -127,10 +132,13 @@ signs those accounts out.
 The free plan sleeps after 15 minutes without traffic, so the first request after that takes up to
 about a minute. The app tells people it is waking the server.
 
-**Proxy setting.** On Render a request passes through Cloudflare and then Render's own proxy, so
-`render.yaml` sets `TRUST_PROXY_HOPS=3`: the API reads the visitor's real address and ignores anything a
-caller fakes in `X-Forwarded-For`. With `1` the audit log shows a `10.x` Render address for everyone; with
-`2` it shows a Cloudflare `162.158.x` address. Both make everyone share one sign-in limit.
+**Visitor address.** On Render a request passes through Cloudflare and then a varying number of Render
+proxies, so counting hops in `X-Forwarded-For` is unreliable (it gave `10.x` Render addresses, then
+changing Cloudflare `162.158.x` / `172.6x.x` addresses). Cloudflare always writes the real visitor into
+`CF-Connecting-IP` and overwrites any value a caller sends, so `render.yaml` sets
+`CLIENT_IP_HEADER=cf-connecting-ip`. Sign-in limits, rate limits and the audit log then use the real
+address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Check with
+`GET /api/admin/whoami`. Never set `CLIENT_IP_HEADER` where no trusted proxy overwrites that header.
 
 ---
 
@@ -142,7 +150,8 @@ caller fakes in `X-Forwarded-For`. With `1` the audit log shows a `10.x` Render 
 | `CORS_ORIGINS` | in production | none | The FlightDeck app's address or addresses, comma-separated, origin only. |
 | `PORT` | | 8080 (Render sets it) | |
 | `SESSION_TTL_HOURS` | | 12 | |
-| `TRUST_PROXY_HOPS` | | 1 (Render: 3) | Proxies in front of the API whose address entries are trusted. |
+| `CLIENT_IP_HEADER` | | none (Render: `cf-connecting-ip`) | A header a trusted proxy always sets to the visitor's address. |
+| `TRUST_PROXY_HOPS` | | 1 (Render: 3) | Fallback: proxies in front of the API whose address entries are trusted. |
 | `LOGIN_MAX_FAILURES` / `LOGIN_FAILURE_WINDOW_MINUTES` | | 10 / 60 | When an account locks. |
 | `LOGIN_IP_MAX_FAILURES` / `LOGIN_LOCK_MINUTES` | | 5 / 15 | How many tries per address and username, and how long a lock lasts. |
 | `LOGIN_RATE_PER_MINUTE` | | 10 | Login tries per address per minute. |
@@ -156,7 +165,7 @@ caller fakes in `X-Forwarded-For`. With `1` the audit log shows a `10.x` Render 
 | Command | What it does |
 |---|---|
 | `npm run agents:sync` / `agents:check` | Creates or updates the four Radar agents in Open WebUI from `src/radar/radarAgents.json` and checks that each one answers. The FlightDeck app keeps a copy of this file for its labels, so change both together. |
-| `npm run user:password -- <username>` | Gives one account a new random password, signs it out everywhere, and updates `credentials.local.json`. |
+| `npm run user:password -- <username>` | Gives one account a new random password, signs it out everywhere, and updates `credentials.local.json`. Use it when someone forgets a password they changed themselves; the file does not know passwords people picked in the app. |
 | `npm run db:migrate` | Applies new SQL files in `migrations/`. The server also does this when it starts. |
 
 ## Keeping secrets safe

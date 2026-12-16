@@ -25,8 +25,11 @@ services:
         sync: false
       - key: SESSION_TTL_HOURS
         value: "12"
-      # Callers reach the API through Cloudflare, then Render's proxy: trust those hops only,
-      # so the per-address sign-in limits see the real visitor and a faked X-Forwarded-For is ignored.
+      # Callers reach the API through Cloudflare, then a varying number of Render proxies. Cloudflare
+      # always writes the real visitor address into CF-Connecting-IP, so the per-address sign-in limits
+      # and the audit log read that. TRUST_PROXY_HOPS is the fallback if the header is ever missing.
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
       - key: TRUST_PROXY_HOPS
         value: "3"
       - key: OPENWEBUI_BASE_URL

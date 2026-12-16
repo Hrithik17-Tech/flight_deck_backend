@@ -47,6 +47,16 @@ export async function revokeUserSessions(db: Queryable, userId: number): Promise
   return rows[0]?.n ?? 0;
 }
 
+/** Signs an account out everywhere except the session in use, eg after it changes its own password. */
+export async function revokeOtherSessions(db: Queryable, userId: number, keepTokenHash: string): Promise<number> {
+  const { rows } = await db.query<{ n: number }>(
+    `WITH done AS (UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND token_hash <> $2 AND revoked_at IS NULL RETURNING 1)
+     SELECT count(*)::int AS n FROM done`,
+    [userId, keepTokenHash],
+  );
+  return rows[0]?.n ?? 0;
+}
+
 /** Drops sessions that ended over a week ago, so the table stays small. */
 export async function purgeOldSessions(db: Queryable): Promise<void> {
   await db.query(`DELETE FROM sessions WHERE expires_at < now() - interval '7 days' OR revoked_at < now() - interval '7 days'`);

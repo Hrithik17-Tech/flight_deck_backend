@@ -6,6 +6,7 @@ import { burnPasswordCheck, generatePassword, hashPassword, verifyPassword } fro
 import { BusyError, createFailureThrottle, createLimiter } from '../src/auth/throttle.js';
 import { bearerToken, hashToken, isSessionToken, newSessionToken } from '../src/auth/tokens.js';
 import { ConfigError, loadConfig, requireDatabaseUrl } from '../src/config.js';
+import { clientIpOf } from '../src/http/clientIp.js';
 import { fail, HttpError, ok } from '../src/http/envelope.js';
 import { createOpenWebUIClient } from '../src/radar/openWebUI.js';
 import { createProjectMemoryClient } from '../src/radar/projectMemory.js';
@@ -30,6 +31,12 @@ describe('settings', () => {
     expect(() => loadConfig({ ...BASE, PORT: 'eighty' })).toThrow(/PORT/);
     expect(() => requireDatabaseUrl({ DATABASE_URL: ' ' })).toThrow(/DATABASE_URL/);
     expect(requireDatabaseUrl(BASE)).toBe(BASE.DATABASE_URL);
+  });
+
+  it('takes a client-address header name only, in lower case', () => {
+    expect(loadConfig({ ...BASE, CLIENT_IP_HEADER: 'CF-Connecting-IP' }).clientIpHeader).toBe('cf-connecting-ip');
+    expect(loadConfig(BASE).clientIpHeader).toBeUndefined();
+    expect(() => loadConfig({ ...BASE, CLIENT_IP_HEADER: 'bad header!' })).toThrow(/header name/);
   });
 
   it('takes exact browser origins only', () => {
@@ -103,6 +110,20 @@ describe('passwords and tokens', () => {
     expect(ok(1)).toEqual({ success: true, data: 1 });
     expect(fail('x', 'y')).toEqual({ success: false, error: { code: 'x', message: 'y' } });
     expect(new HttpError(418, 'teapot', 'no').status).toBe(418);
+  });
+});
+
+describe('the visitor’s address', () => {
+  const req = (headers: Record<string, string | string[] | undefined>) => ({ ip: '10.0.0.1', headers });
+  it('comes from the configured header when it holds an address', () => {
+    expect(clientIpOf(req({ 'cf-connecting-ip': ' 203.0.113.5 ' }), 'cf-connecting-ip')).toBe('203.0.113.5');
+    expect(clientIpOf(req({ 'cf-connecting-ip': '2001:db8::1' }), 'cf-connecting-ip')).toBe('2001:db8::1');
+    expect(clientIpOf(req({ 'cf-connecting-ip': ['203.0.113.6', 'x'] }), 'cf-connecting-ip')).toBe('203.0.113.6');
+  });
+  it('falls back to the proxy-hop address when the header is unset, missing or not an address', () => {
+    expect(clientIpOf(req({ 'cf-connecting-ip': '203.0.113.5' }))).toBe('10.0.0.1');
+    expect(clientIpOf(req({}), 'cf-connecting-ip')).toBe('10.0.0.1');
+    expect(clientIpOf(req({ 'cf-connecting-ip': 'not-an-ip' }), 'cf-connecting-ip')).toBe('10.0.0.1');
   });
 });
 

@@ -4,10 +4,11 @@ import { writeAudit } from '../audit/auditRepo.js';
 import type { Config } from '../config.js';
 import type { Db } from '../db/db.js';
 import { HttpError, ok } from '../http/envelope.js';
-import { findUserByUsername, recordFailedLogin, recordSuccessfulLogin, reserveLoginAttempt, toPublicUser, type PublicUser } from '../users/usersRepo.js';
+import { findPasswordHash, findUserByUsername, recordFailedLogin, recordSuccessfulLogin, reserveLoginAttempt, setPassword, toPublicUser, type PublicUser } from '../users/usersRepo.js';
 import { userOf, type Guards } from './guard.js';
-import { burnPasswordCheck, MAX_PASSWORD_LENGTH, verifyPassword } from './password.js';
-import { createSession, purgeOldSessions, revokeSession } from './sessionsRepo.js';
+import { burnPasswordCheck, hashPassword, MAX_PASSWORD_LENGTH, verifyPassword } from './password.js';
+import { newPasswordProblem } from './passwordRules.js';
+import { createSession, purgeOldSessions, revokeOtherSessions, revokeSession } from './sessionsRepo.js';
 import { BusyError, createFailureThrottle, createLimiter } from './throttle.js';
 import { hashToken, newSessionToken } from './tokens.js';
 
@@ -16,6 +17,11 @@ const USERNAME = /^[a-z][a-z0-9._-]{2,31}$/;
 const LoginBody = z.object({
   username: z.string().trim().toLowerCase().min(1).max(64),
   password: z.string().min(1).max(MAX_PASSWORD_LENGTH),
+});
+
+const ChangeBody = z.object({
+  currentPassword: z.string().min(1).max(MAX_PASSWORD_LENGTH),
+  newPassword: z.string().max(MAX_PASSWORD_LENGTH),
 });
 
 export interface LoginResult {
@@ -36,7 +42,7 @@ const minutes = (ms: number): number => Math.max(1, Math.ceil(ms / 60_000));
 export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config: Config; guards: Guards }): void {
   const { db, config, guards } = deps;
   const audit = (req: FastifyRequest, entry: Parameters<typeof writeAudit>[1]) =>
-    writeAudit(db, { ip: req.ip, ...entry }).catch((err: unknown) => req.log.error({ err }, 'audit write failed'));
+    writeAudit(db, { ip: req.clientIp, ...entry }).catch((err: unknown) => req.log.error({ err }, 'audit write failed'));
   /** Wrong passwords per address and username, so one address cannot lock an account for everyone. */
   const throttle = createFailureThrottle(config.loginIpMaxFailures, config.loginLockMs);
   /** Two scrypt checks at a time, fifty waiting. */
@@ -59,7 +65,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config:
       const parsed = LoginBody.safeParse(req.body);
       if (!parsed.success) throw new HttpError(400, 'bad_request', 'Send a username and a password.');
       const { username, password } = parsed.data;
-      const key = `${req.ip}|${username}`;
+      const key = `${req.clientIp}|${username}`;
 
       const wait = throttle.blockedFor(key);
       if (wait > 0) {
@@ -90,13 +96,49 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config:
       const token = newSessionToken();
       const { expiresAt } = await db.transaction(async (tx) => {
         await recordSuccessfulLogin(tx, user.id);
-        return createSession(tx, { userId: user.id, tokenHash: hashToken(token), ttlMs: config.sessionTtlMs, ip: req.ip, userAgent: req.headers['user-agent'] });
+        return createSession(tx, { userId: user.id, tokenHash: hashToken(token), ttlMs: config.sessionTtlMs, ip: req.clientIp, userAgent: req.headers['user-agent'] });
       });
       throttle.clear(key);
       purgeOldSessions(db).catch((err: unknown) => req.log.warn({ err }, 'session purge failed'));
       await audit(req, { action: 'auth.login', outcome: 'ok', userId: user.id, username: user.username });
       const result: LoginResult = { token, expiresAt: expiresAt.toISOString(), user: toPublicUser(user) };
       return ok(result);
+    },
+  );
+
+  /** Wrong current passwords per account on the change-password form: a stolen session can't guess its way to the password. */
+  const changeThrottle = createFailureThrottle(5, config.loginLockMs);
+
+  app.post(
+    '/api/auth/password',
+    { preHandler: guards.requireUser, config: { rateLimit: { max: config.loginRatePerMinute, timeWindow: '1 minute' } } },
+    async (req) => {
+      const user = userOf(req);
+      const parsed = ChangeBody.safeParse(req.body);
+      if (!parsed.success) throw new HttpError(400, 'bad_request', 'Send your current password and a new one.');
+      const { currentPassword, newPassword } = parsed.data;
+      const key = `change|${user.id}`;
+      const wait = changeThrottle.blockedFor(key);
+      if (wait > 0) throw new HttpError(429, 'too_many_tries', `Too many wrong current passwords. Try again in ${minutes(wait)} minutes.`);
+
+      const hash = await findPasswordHash(db, user.id);
+      // 403, not 401: the session is fine, only the password typed is wrong (a 401 would sign the app out).
+      if (!hash || !(await checkPassword(currentPassword, hash))) {
+        changeThrottle.fail(key);
+        await audit(req, { action: 'auth.password_change_failed', outcome: 'refused', userId: user.id, username: user.username, detail: { reason: 'wrong_current_password' } });
+        throw new HttpError(403, 'wrong_current_password', 'Your current password is not right.');
+      }
+      const problem = newPasswordProblem(user.username, currentPassword, newPassword);
+      if (problem) throw new HttpError(400, 'weak_password', problem);
+
+      const newHash = await hashPassword(newPassword);
+      const signedOut = await db.transaction(async (tx) => {
+        await setPassword(tx, user.username, newHash);
+        return req.sessionTokenHash ? revokeOtherSessions(tx, user.id, req.sessionTokenHash) : 0;
+      });
+      changeThrottle.clear(key);
+      await audit(req, { action: 'auth.password_changed', outcome: 'ok', userId: user.id, username: user.username, detail: { otherSessionsSignedOut: signedOut } });
+      return ok({ otherSessionsSignedOut: signedOut });
     },
   );
 

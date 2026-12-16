@@ -234,6 +234,25 @@ describe('the API around sign-in', () => {
     await guarded.close();
   });
 
+  it('reads the visitor from CF-Connecting-IP when set up to, for limits and the audit log alike', async () => {
+    await addUser(db, { username: 'cfuser', password: PW, role: 'qa', personaId: 'sneha' });
+    await addUser(db, { username: 'cfboss', password: PW, role: 'super_admin' });
+    const cf = await testApp({ db, config: testConfig({ loginIpMaxFailures: 2, clientIpHeader: 'cf-connecting-ip' }) });
+    const from = (ip: string, password: string) => call(cf, 'POST', '/api/auth/login', { body: { username: 'cfuser', password }, headers: { 'cf-connecting-ip': ip, 'x-forwarded-for': '6.6.6.6' } });
+    expect((await from('203.0.113.5', 'bad-guess-one')).status).toBe(401);
+    expect((await from('203.0.113.5', 'bad-guess-two')).status).toBe(401);
+    expect((await from('203.0.113.5', PW)).status).toBe(429);
+    expect((await from('198.51.100.9', PW)).status).toBe(200);
+    expect((await recentAudit(db, 1))[0]).toMatchObject({ action: 'auth.login', ip: '198.51.100.9' });
+
+    const boss = (await call<{ token: string }>(cf, 'POST', '/api/auth/login', { body: { username: 'cfboss', password: PW }, headers: { 'cf-connecting-ip': '198.51.100.20' } })).body.data?.token ?? '';
+    const who = await call<{ clientIp: string; headers: Record<string, string | null> }>(cf, 'GET', '/api/admin/whoami', { token: boss, headers: { 'cf-connecting-ip': '198.51.100.20' } });
+    expect(who.body.data).toMatchObject({ clientIp: '198.51.100.20', headers: { 'cf-connecting-ip': '198.51.100.20' } });
+    const dev = (await call<{ token: string }>(cf, 'POST', '/api/auth/login', { body: { username: 'cfuser', password: PW }, headers: { 'cf-connecting-ip': '198.51.100.21' } })).body.data?.token ?? '';
+    expect((await call(cf, 'GET', '/api/admin/whoami', { token: dev })).status).toBe(403);
+    await cf.close();
+  });
+
   it('turns an unexpected failure into a plain 500 without details', async () => {
     const broken = await testApp({ db: { ...db, query: async () => { throw new Error('secret internals'); } } });
     const r = await call(broken, 'POST', '/api/auth/login', { body: { username: 'kabir', password: 'whatever-pass' } });

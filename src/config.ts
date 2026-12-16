@@ -26,6 +26,8 @@ export interface Config {
   host: string;
   /** Proxies in front of the server whose X-Forwarded-For entries are trusted (Render: 3, Cloudflare + Render's proxy). 0 trusts none. */
   trustProxyHops: number;
+  /** A header a trusted proxy always sets to the visitor's address (Render: cf-connecting-ip). */
+  clientIpHeader?: string;
   databaseUrl: string;
   poolMax: number;
   corsOrigins: readonly string[];
@@ -59,6 +61,7 @@ const EnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
   HOST: z.string().trim().min(1).default('0.0.0.0'),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
+  CLIENT_IP_HEADER: z.string().trim().toLowerCase().regex(/^([a-z0-9-]{1,64})?$/, 'CLIENT_IP_HEADER must be a header name, eg cf-connecting-ip').default(''),
   DATABASE_URL: z.string({ error: DATABASE_URL_MISSING }).trim().min(1, DATABASE_URL_MISSING),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
   CORS_ORIGINS: optionalText,
@@ -140,6 +143,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     port: e.PORT,
     host: e.HOST,
     trustProxyHops: e.TRUST_PROXY_HOPS,
+    ...(e.CLIENT_IP_HEADER ? { clientIpHeader: e.CLIENT_IP_HEADER } : {}),
     databaseUrl: e.DATABASE_URL,
     poolMax: e.DATABASE_POOL_MAX,
     corsOrigins: parseOrigins(e.CORS_ORIGINS),
