@@ -1,6 +1,8 @@
 # FlightDeck API (flight_deck_backend)
 
 The server behind [FlightDeck](https://github.com/mdfakihTL/flight_deck), the agentic SDLC demo app.
+Live: API https://flightdeck-api-u7bf.onrender.com (Render) · app https://flightdeck-red-theta.vercel.app (Vercel)
+· database on Neon (project `flight-deck`, branch `production`).
 It does two jobs:
 
 1. **Sign-in.** There is one account for each FlightDeck seat (the 11 people on the sign-in page) and one
@@ -15,7 +17,7 @@ The rest of FlightDeck's demo floor (requests, agents, budgets and so on) still 
 made-up data.
 
 Stack: Node 22, TypeScript, Fastify 5, node-postgres, zod. Hosted on Render, with the data in Neon
-Postgres.
+Postgres. The FlightDeck app itself is a static site on Vercel.
 
 ---
 
@@ -85,15 +87,17 @@ Tests: `npm test` (real Postgres via PGlite, including the `pg` driver over the 
 
 ---
 
-## Deploy: Neon (database) + Render (API)
+## Deploy: Neon (database) + Render (API) + Vercel (app)
 
 ### 1. Neon
 
-1. Create a project. Pick region **AWS Asia Pacific (Singapore)** so it sits next to Render's
-   Singapore region.
-2. Open **Connect** and copy the connection string. Either the pooled or the direct string works:
-   migrations use transaction-scoped locks, which are safe behind Neon's pooler. If you change
-   `sslmode=require` to `sslmode=verify-full`, the `pg` driver stops printing its SSL warning.
+1. Create a project in **AWS Asia Pacific (Singapore)**, next to Render's Singapore region. Or link an
+   existing one: `neon login`, then `neon init -y --agent claude-code --org-id <org> --project-id <project>`
+   in this folder. That writes `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` into `.env` and
+   creates `neon.ts` (Neon's config: new branches expire after 7 days).
+2. Either the pooled or the direct string works: migrations use transaction-scoped locks, which are
+   safe behind Neon's pooler. If you change `sslmode=require` to `sslmode=verify-full`, the `pg`
+   driver stops printing its SSL warning.
 
 ### 2. Create the accounts (once, from your laptop)
 
@@ -112,18 +116,21 @@ signs those accounts out.
    (free plan, Singapore, health check `/healthz`).
 2. When Render asks for the secret values, enter:
    - `DATABASE_URL`: the Neon string
-   - `CORS_ORIGINS`: the FlightDeck app's Render address, for example `https://flightdeck.onrender.com`
+   - `CORS_ORIGINS`: the FlightDeck app's address, for example `https://flightdeck-red-theta.vercel.app`
    - `OPENWEBUI_BASE_URL` and `OPENWEBUI_API_KEY`
    - `PROJECT_MEMORY_KEY`: the Radar's own key (`pm_radar_…`)
 3. Deploy. Migrations run on every start. Check `https://<service>.onrender.com/healthz`.
-4. Build the FlightDeck app with `VITE_API_BASE_URL=https://<service>.onrender.com`.
+4. In Vercel, set `VITE_API_BASE_URL=https://<service>.onrender.com` on the FlightDeck project (type
+   Config: it is a public address, not a secret) and redeploy, since the value is written into the page
+   at build time. Then put the Vercel address in the API's `CORS_ORIGINS`.
 
 The free plan sleeps after 15 minutes without traffic, so the first request after that takes up to
 about a minute. The app tells people it is waking the server.
 
-**Proxy setting.** `TRUST_PROXY_HOPS=1` reads the caller's address from Render's proxy, so a faked
-`X-Forwarded-For` header is ignored. If `GET /api/admin/audit` shows the same `ip` for everyone, set it
-to `2`.
+**Proxy setting.** On Render a request passes through Cloudflare and then Render's own proxy, so
+`render.yaml` sets `TRUST_PROXY_HOPS=3`: the API reads the visitor's real address and ignores anything a
+caller fakes in `X-Forwarded-For`. With `1` the audit log shows a `10.x` Render address for everyone; with
+`2` it shows a Cloudflare `162.158.x` address. Both make everyone share one sign-in limit.
 
 ---
 
@@ -135,7 +142,7 @@ to `2`.
 | `CORS_ORIGINS` | in production | none | The FlightDeck app's address or addresses, comma-separated, origin only. |
 | `PORT` | | 8080 (Render sets it) | |
 | `SESSION_TTL_HOURS` | | 12 | |
-| `TRUST_PROXY_HOPS` | | 1 | |
+| `TRUST_PROXY_HOPS` | | 1 (Render: 3) | Proxies in front of the API whose address entries are trusted. |
 | `LOGIN_MAX_FAILURES` / `LOGIN_FAILURE_WINDOW_MINUTES` | | 10 / 60 | When an account locks. |
 | `LOGIN_IP_MAX_FAILURES` / `LOGIN_LOCK_MINUTES` | | 5 / 15 | How many tries per address and username, and how long a lock lasts. |
 | `LOGIN_RATE_PER_MINUTE` | | 10 | Login tries per address per minute. |

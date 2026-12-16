@@ -24,7 +24,7 @@ export interface Config {
   env: 'development' | 'test' | 'production';
   port: number;
   host: string;
-  /** Proxies in front of the server whose X-Forwarded-For entry is trusted (Render: 1). 0 trusts none. */
+  /** Proxies in front of the server whose X-Forwarded-For entries are trusted (Render: 3, Cloudflare + Render's proxy). 0 trusts none. */
   trustProxyHops: number;
   databaseUrl: string;
   poolMax: number;

@@ -37,7 +37,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const { config, db } = deps;
   const app = Fastify({
     logger: deps.logger ?? defaultLogger(config),
-    // Trust only the proxies we know of (Render: 1). Trusting every hop would let a caller fake their
+    // Trust only the proxies we know of (Render: 3). Trusting every hop would let a caller fake their
     // address in X-Forwarded-For and dodge the per-address limits.
     // Hop 0 is the socket (Render's proxy); each further hop is one more X-Forwarded-For entry from the right.
     trustProxy: (_address: string, hop: number) => hop < config.trustProxyHops,

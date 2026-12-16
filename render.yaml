@@ -5,7 +5,7 @@ services:
     name: flightdeck-api
     runtime: node
     plan: free
-    # Pick the region of your Neon project (Neon AWS ap-southeast-1 ↔ Render singapore).
+    # Same region as the Neon project (AWS ap-southeast-1 ↔ Render singapore).
     region: singapore
     branch: main
     # --include=dev: TypeScript is a dev dependency and the build needs it, even if NODE_ENV=production.
@@ -25,6 +25,10 @@ services:
         sync: false
       - key: SESSION_TTL_HOURS
         value: "12"
+      # Callers reach the API through Cloudflare, then Render's proxy: trust those hops only,
+      # so the per-address sign-in limits see the real visitor and a faked X-Forwarded-For is ignored.
+      - key: TRUST_PROXY_HOPS
+        value: "3"
       - key: OPENWEBUI_BASE_URL
         sync: false
       - key: OPENWEBUI_API_KEY

@@ -21,3 +21,4 @@ credentials*.json
 *.pem
 *.key
 *.dump
+.neon
