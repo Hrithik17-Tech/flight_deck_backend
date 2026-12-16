@@ -50,13 +50,18 @@ export interface CombinedAnswer {
 }
 
 const EMAIL = /[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
-const PHONE = /(\+?91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5}\b|\b\d{11,}\b/g;
+const PHONE = /(\+?91[\s-]?)?\(?\b[6-9]\d{4}\)?[\s-]?\d{5}\b|\b[6-9]\d{2}[\s-]\d{3}[\s-]\d{4}\b|\b\d{11,}\b/g;
+/** Aadhaar (12 digits, often in groups of 4) and PAN (ABCDE1234F). */
+const AADHAAR = /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g;
+const PAN = /\b[A-Z]{5}\d{4}[A-Z]\b/g;
 
-/** One line, no control characters, and no email address or phone number leaves FlightDeck. */
+/** One line, no control characters, and no email address, phone number, Aadhaar or PAN leaves FlightDeck. */
 export function cleanField(s: string): string {
   return s
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(EMAIL, '[email removed]')
+    .replace(PAN, '[id removed]')
+    .replace(AADHAAR, '[id removed]')
     .replace(PHONE, '[number removed]')
     .replace(/\s+/g, ' ')
     .trim();

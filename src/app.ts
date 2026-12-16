@@ -11,7 +11,9 @@ import { clientIpOf } from './http/clientIp.js';
 import { fail, HttpError, ok } from './http/envelope.js';
 import type { OpenWebUIClient } from './radar/openWebUI.js';
 import type { ProjectMemoryClient } from './radar/projectMemory.js';
+import { registerBoardRoutes } from './radar/boardRoutes.js';
 import { registerRadarRoutes } from './radar/routes.js';
+import { registerRunRoutes } from './radar/runRoutes.js';
 
 export interface AppDeps {
   config: Config;
@@ -88,13 +90,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const guards = makeGuards(db);
   registerAuthRoutes(app, { db, config, guards });
   registerAdminRoutes(app, { db, guards });
-  registerRadarRoutes(app, {
+  const radar = {
     db,
     guards,
     ...(deps.openWebUI ? { openWebUI: deps.openWebUI } : {}),
     ...(deps.projectMemory ? { projectMemory: deps.projectMemory } : {}),
     ...(deps.now ? { now: deps.now } : {}),
-  });
+  };
+  registerRadarRoutes(app, radar);
+  registerBoardRoutes(app, { db, guards });
+  registerRunRoutes(app, radar);
 
   return app;
 }

@@ -1,0 +1,117 @@
+import type { Queryable } from '../db/db.js';
+import type { RunJob } from './ideaRules.js';
+import { iso } from './ideasRepo.js';
+import type { CombinedAnswer } from './memoryRules.js';
+
+/** Every agent job and project memory lookup the Radar made, with what came back. */
+
+export const MAX_REPLY_STORED = 4_000;
+export const MAX_ERROR_STORED = 500;
+
+/** What project memory said before the agent got its job, as stored with the run. */
+export type RunMemory =
+  | ({ used: true; failed: { project: string; reason: string }[] } & CombinedAnswer)
+  | { used: false; reason: string };
+
+export interface RadarRun {
+  id: string;
+  ideaId: string | null;
+  job: RunJob;
+  agent: string | null;
+  status: 'ok' | 'error';
+  reply?: string;
+  error?: string;
+  memory?: RunMemory;
+  /** Only when asked for: lists leave it out to stay small. */
+  prompt?: string;
+  task?: string;
+  durationMs?: number;
+  by?: string;
+  at: string;
+}
+
+export interface NewRun {
+  ideaId: string | null;
+  job: RunJob;
+  agent: string | null;
+  status: 'ok' | 'error';
+  reply?: string;
+  error?: string;
+  memory?: RunMemory;
+  prompt?: string;
+  task?: string;
+  durationMs: number;
+  userId: number;
+}
+
+interface RunRow {
+  id: string | number;
+  idea_id: string | null;
+  job: RunJob;
+  agent: string | null;
+  status: 'ok' | 'error';
+  reply: string | null;
+  error: string | null;
+  memory: RunMemory | null;
+  prompt?: string | null;
+  task: string | null;
+  duration_ms: number | null;
+  username: string | null;
+  created_at: Date | string;
+}
+
+/** Postgres refuses NUL in text and JSONB: an agent reply must never lose its run over one. */
+const noNul = (s: string): string => s.replace(/\u0000/g, '');
+const capTo = (s: string | undefined, n: number): string | null => {
+  if (s === undefined) return null;
+  const t = noNul(s);
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+
+function toRun(r: RunRow): RadarRun {
+  return {
+    id: String(r.id),
+    ideaId: r.idea_id,
+    job: r.job,
+    agent: r.agent,
+    status: r.status,
+    ...(r.reply ? { reply: r.reply } : {}),
+    ...(r.error ? { error: r.error } : {}),
+    ...(r.memory ? { memory: r.memory } : {}),
+    ...(r.prompt ? { prompt: r.prompt } : {}),
+    ...(r.task ? { task: r.task } : {}),
+    ...(r.duration_ms !== null ? { durationMs: Number(r.duration_ms) } : {}),
+    ...(r.username ? { by: r.username } : {}),
+    at: iso(r.created_at),
+  };
+}
+
+const SELECT = (withPrompt: boolean) => `SELECT r.id, r.idea_id, r.job, r.agent, r.status, r.reply, r.error, r.memory,${withPrompt ? ' r.prompt,' : ''}
+  r.task, r.duration_ms, u.username, r.created_at
+  FROM radar_runs r LEFT JOIN users u ON u.id = r.created_by`;
+
+export async function insertRun(db: Queryable, n: NewRun): Promise<RadarRun> {
+  const { rows } = await db.query<{ id: string | number }>(
+    `INSERT INTO radar_runs (idea_id, job, agent, status, reply, error, memory, prompt, task, duration_ms, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11) RETURNING id`,
+    [
+      n.ideaId, n.job, n.agent, n.status, capTo(n.reply, MAX_REPLY_STORED), capTo(n.error, MAX_ERROR_STORED),
+      n.memory ? JSON.stringify(n.memory, (_k, v: unknown) => (typeof v === 'string' ? noNul(v) : v)) : null, n.prompt === undefined ? null : noNul(n.prompt), n.task ?? null, Math.max(0, Math.round(n.durationMs)), n.userId,
+    ],
+  );
+  const id = rows[0]?.id;
+  const saved = await db.query<RunRow>(`${SELECT(true)} WHERE r.id = $1`, [id]);
+  return toRun(saved.rows[0] as RunRow);
+}
+
+/** Newest first, without prompts. */
+export async function recentRuns(db: Queryable, limit = 60): Promise<RadarRun[]> {
+  const { rows } = await db.query<RunRow>(`${SELECT(false)} ORDER BY r.id DESC LIMIT $1`, [limit]);
+  return rows.map(toRun);
+}
+
+/** One card's runs, newest first, with the job each agent was given. */
+export async function runsForIdea(db: Queryable, ideaId: string, limit = 30): Promise<RadarRun[]> {
+  const { rows } = await db.query<RunRow>(`${SELECT(true)} WHERE r.idea_id = $1 ORDER BY r.id DESC LIMIT $2`, [ideaId, limit]);
+  return rows.map(toRun);
+}

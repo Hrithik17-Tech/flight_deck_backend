@@ -8,8 +8,10 @@ It does two jobs:
 1. **Sign-in.** There is one account for each FlightDeck seat (the 11 people on the sign-in page) and one
    **super admin** account. A seat account always sits in its own seat. The super admin can sit in any
    seat, opens every screen, and is the only account that can open the **Opportunity Radar**.
-2. **The Opportunity Radar's server side** (super admin only). It sends Radar jobs to the four Radar
-   agents in TLE's Open WebUI. It also asks the team's **project memory** (an MCP code graph of
+2. **The live Opportunity Radar** (super admin only). Idea cards, outside signals, every agent run
+   and each card's history are kept in Postgres. When a person presses a job on a card, the server
+   builds the job from the database and sends it to one of the four Radar agents in TLE's Open WebUI.
+   For Fit & Size and Proposal it first asks the team's **project memory** (an MCP code graph of
    `alumni` and `trainers_portal_android`) what TLE's platform already has, using the Radar's own
    key. These keys stay on the server and never reach the browser.
 
@@ -38,6 +40,15 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `POST /api/radar/agents/ask` | super admin | Takes `{ agent, prompt }` and returns `{ text }`. Only the four Radar agent ids are accepted. |
 | `POST /api/radar/memory/ask` | super admin | Takes `{ agent, ideas[1–3], task? }`. It asks every project and returns the combined answer with `verdict`, `confidence` and `failed`. |
 | `GET /api/radar/memory/status` | super admin | Says how fresh each project's memory is (`graph_freshness`, no AI). |
+| `GET /api/radar/board` | super admin | The live Radar in one call: `{ ideas, signals, runs }` (the 60 newest runs, without their prompts). |
+| `GET /api/radar/ideas/:id/history` | super admin | One card's case file: `{ idea, events, runs }`, runs with the exact job each agent got. |
+| `POST /api/radar/ideas` | super admin | Adds a spotted card: `{ title, plain?, kind, scout, signals?, watches?, otherSources?, needsOutsideDecision?, needsFinanceLine?, windowCloses? (YYYY-MM-DD) }`. |
+| `POST /api/radar/ideas/:id/score` | super admin | A person sets the score inputs `{ extraEnrolmentsPerMonth, hoursSavedPerMonth, confidence, risk, buildPeopleDays, runCostPerYear, weeksToProof, version }`. Clears the sample flag; a spotted card becomes scored. |
+| `POST /api/radar/ideas/:id/move` | super admin | `{ to, version }` along the loop: scored → board pick → building → 30-day test → scaled, or stopped. Never to the board while an outside decision waits. |
+| `POST /api/radar/ideas/:id/park` | super admin | `{ parked, version }`, scored cards only. |
+| `POST /api/radar/ideas/:id/run` | super admin | `{ job }`: `memory` (project memory only), `size` (Fit & Size), `propose` (Proposal) or `lesson` (Win/Loss), each only at the stages it fits. Returns the saved `run`, which may have `status: "error"` and the reason. One run per card at a time. |
+| `POST /api/radar/signals` | super admin | Adds a public news item `{ watch (M1–M9), tone, headline, means, sourceName, sourceUrl (https), publishedOn, ideaId? }`. The link is stored and shown, never fetched by the server. |
+| `POST /api/radar/scan` | super admin | The Market Scout reads the 8 newest open signals and the open cards. Returns the saved `run`. |
 | `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
 | `GET /api/admin/audit?limit=50` | super admin | Shows recent sign-ins, password changes and Radar calls. |
 | `GET /api/admin/whoami` | super admin | Shows the address the API sees for you and the proxy headers, to check the visitor address comes through. |
@@ -57,6 +68,32 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 - `trainers_portal_android` holds the Android app only, so answers about its server side will be
   incomplete. That is a limit of project memory today.
 
+### The live Radar's data
+
+Four tables, added by `migrations/002_radar.sql`:
+
+- `radar_ideas`: the cards, with their score inputs and a `version` that goes up on every change. A
+  change sent with an old version gets `409 stale`, so a stale page never overwrites a newer one. The
+  score itself is never stored: the app works it out from the inputs and the Finance rate card.
+- `radar_signals`: public news the Market Scout reads, each with its https link.
+- `radar_runs`: every job an agent got and every project memory lookup, with the reply or the reason
+  it failed, what project memory said (`memory`: verdict, confidence, graph commit, projects that did
+  not answer), the story key (`task`) and the exact job (`prompt`). Prompts hold only card and public
+  signal text.
+- `radar_idea_events`: each card's history (created, scored with the old and new numbers, moved,
+  parked). The Win/Loss agent writes its lesson from it.
+
+`migrations/003_radar_starter.sql` loads the 20 starter cards from the Radar spec and the Outside-in
+paper, marked `sample = TRUE` until a person sets each score, plus the 12 real outside signals checked
+on 15 Dec 2026. It was generated once from the app's sample data and runs once, like every migration.
+
+How one run goes (`src/radar/runRoutes.ts`): the page names a card and a job → the server reads the
+card and checks the job fits its stage → for Fit & Size, Proposal and "check project memory", it asks
+every project in `PROJECT_MEMORY_PROJECTS` at once, with the story key `RADAR-<card id>` → it builds
+the job (`src/radar/jobs.ts`), fencing the card and the memory answer as data → it hands the job to
+the agent → it saves the whole run and writes `radar.run` to the audit log. If project memory does not
+answer, the agent still works from the card alone, and the run says so.
+
 ### Sign-in safety
 
 - Passwords are stored as scrypt hashes only. Tokens are 256-bit random values, and the database keeps
@@ -68,8 +105,8 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 - Everyone can change their own password from the app (seat menu → Change password). A new password
   needs 12+ characters, must not contain the username, and must not be a common one like `Admin@1234`.
   The rules are in `src/auth/passwordRules.ts`; the app keeps a copy to explain them before sending.
-- Every sign-in, failed sign-in, password change and Radar call is written to `audit_log`. The log never
-  stores passwords, tokens or prompts.
+- Every sign-in, failed sign-in, password change and Radar call or change is written to `audit_log`. The
+  log never stores passwords, tokens or prompts (a Radar run's job is kept with the run in `radar_runs`).
 
 ---
 

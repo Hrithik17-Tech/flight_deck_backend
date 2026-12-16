@@ -1,24 +1,14 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { writeAudit, type AuditEntry } from '../audit/auditRepo.js';
-import { userOf, type Guards } from '../auth/guard.js';
+import type { Guards } from '../auth/guard.js';
 import type { Db } from '../db/db.js';
 import { HttpError, ok } from '../http/envelope.js';
-import {
-  cleanField,
-  combineAnswers,
-  MEMORY_MAX_IDEAS,
-  MEMORY_MAX_PLAIN,
-  MEMORY_MAX_TITLE,
-  memoryQuestion,
-  type CombinedAnswer,
-  type Freshness,
-  type ProjectAnswer,
-} from './memoryRules.js';
+import { lookUpMemory } from './memoryLookup.js';
+import { cleanField, MEMORY_MAX_IDEAS, MEMORY_MAX_PLAIN, MEMORY_MAX_TITLE, type Freshness } from './memoryRules.js';
 import type { OpenWebUIClient } from './openWebUI.js';
 import type { ProjectMemoryClient } from './projectMemory.js';
+import { auditFor, badRequest, upstreamToHttp } from './routeHelpers.js';
 import { isRadarAgent, MEMORY_QUESTIONS, RADAR_AGENT_IDS, RADAR_AGENTS } from './spec.js';
-import { UpstreamError } from './upstream.js';
 
 /**
  * The Opportunity Radar's server side. Super admin only: the Radar screen is theirs, and these
@@ -62,11 +52,6 @@ export interface ProjectStatus {
   reason?: string;
 }
 
-const badRequest = (issues: z.ZodError): HttpError => new HttpError(400, 'bad_request', issues.issues[0]?.message ?? 'Bad request.');
-
-const upstreamToHttp = (e: unknown): HttpError =>
-  e instanceof UpstreamError ? new HttpError(502, `${e.service}_failed`, e.message) : new HttpError(502, 'upstream_failed', 'The outside service could not be used.');
-
 /** e.g. flightdeck-fit-size → RADAR-fit-size, the guide's story-key shape. */
 const defaultTask = (agent: string): string => `RADAR-${RADAR_AGENTS.find((a) => a.id === agent)?.crewId ?? 'agent'}`;
 
@@ -77,10 +62,7 @@ export function registerRadarRoutes(app: FastifyInstance, deps: RadarDeps): void
   let memoryBusy: ReadonlySet<string> = new Set();
   let freshnessCache: { at: number; projects: ProjectStatus[] } | undefined;
 
-  const audit = (req: FastifyRequest, entry: Omit<AuditEntry, 'userId' | 'username' | 'ip'>) => {
-    const user = userOf(req);
-    return writeAudit(db, { ...entry, userId: user.id, username: user.username, ip: req.clientIp }).catch((err: unknown) => req.log.error({ err }, 'audit write failed'));
-  };
+  const audit = auditFor(db);
 
   const needOpenWebUI = (): OpenWebUIClient => {
     if (!openWebUI) throw new HttpError(503, 'not_configured', 'Open WebUI is not set up on the server (OPENWEBUI_BASE_URL, OPENWEBUI_API_KEY).');
@@ -141,14 +123,8 @@ export function registerRadarRoutes(app: FastifyInstance, deps: RadarDeps): void
     if (memoryBusy.has(agent)) throw new HttpError(429, 'busy', 'Project memory is still answering this agent’s last question.');
     memoryBusy = new Set([...memoryBusy, agent]);
     try {
-      const question = memoryQuestion(MEMORY_QUESTIONS[agent] ?? '', ideas);
       const storyKey = task ?? defaultTask(agent);
-      const settled = await Promise.allSettled(client.projects.map((p) => client.ask(p, question, storyKey)));
-      const answered: ProjectAnswer[] = settled.flatMap((s, i) => (s.status === 'fulfilled' ? [{ project: client.projects[i] ?? '', ...s.value }] : []));
-      const failed = settled.flatMap((s, i) =>
-        s.status === 'rejected' ? [{ project: client.projects[i] ?? '', reason: s.reason instanceof Error ? s.reason.message : 'No answer.' }] : [],
-      );
-      const combined: CombinedAnswer | null = combineAnswers(answered);
+      const { combined, failed } = await lookUpMemory(client, MEMORY_QUESTIONS[agent] ?? '', ideas, storyKey);
       if (!combined) {
         await audit(req, { action: 'radar.memory_ask', outcome: 'error', detail: { agent, task: storyKey, failed } });
         throw new HttpError(502, 'project_memory_failed', failed[0]?.reason ?? 'Project memory did not answer.');

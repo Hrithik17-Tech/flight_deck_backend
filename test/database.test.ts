@@ -15,12 +15,14 @@ import { SEAT_ACCOUNTS } from '../src/users/seats.js';
 import { countUsers, findUserByUsername, listAccounts, setPassword } from '../src/users/usersRepo.js';
 import { pgliteDb, testDb } from './helpers.js';
 
+const ALL_MIGRATIONS = ['001_init.sql', '002_radar.sql', '003_radar_starter.sql'];
+
 describe('migrations', () => {
   it('apply once, in order, and a second run does nothing', async () => {
     const db = pgliteDb(await PGlite.create());
     const first = await migrate(db);
-    expect(first.applied).toEqual(['001_init.sql']);
-    expect(await migrate(db)).toEqual({ applied: [], alreadyApplied: 1 });
+    expect(first.applied).toEqual(ALL_MIGRATIONS);
+    expect(await migrate(db)).toEqual({ applied: [], alreadyApplied: ALL_MIGRATIONS.length });
     await db.close();
   });
 
@@ -120,7 +122,7 @@ describe('the production driver (node-postgres) against a real Postgres wire pro
 
   it('migrates under the advisory lock, runs transactions, and rolls back on error', async () => {
     expect(await db.ping()).toBe(true);
-    expect((await migrate(db)).applied).toEqual(['001_init.sql']);
+    expect((await migrate(db)).applied).toEqual(ALL_MIGRATIONS);
     await seedAccounts(db, generateCredentials().accounts.slice(0, 2), false);
     expect(await countUsers(db)).toBe(2);
     await expect(

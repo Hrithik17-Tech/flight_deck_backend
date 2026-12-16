@@ -83,6 +83,9 @@ describe('reading project memory', () => {
 describe('asking project memory', () => {
   it('keeps personal data and control characters out of the cards', () => {
     expect(cleanField('Call +91 98765 43210 or asha@tle.example\nnow')).toBe('Call [number removed] or [email removed] now');
+    expect(cleanField('Ring +91 (98765) 43210 or 987-654-3210')).toBe('Ring [number removed] or [number removed]');
+    expect(cleanField('Aadhaar 1234 5678 9012, PAN ABCDE1234F')).toBe('Aadhaar [id removed], PAN [id removed]');
+    expect(cleanField('10 enrolments in 2027 at ₹14,000')).toBe('10 enrolments in 2027 at ₹14,000');
   });
 
   it('asks the agent’s fixed question, then the cards as data', () => {
