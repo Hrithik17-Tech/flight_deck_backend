@@ -1,0 +1,37 @@
+# Render Blueprint for FlightDeck's API (Dashboard → New → Blueprint → this repo).
+# Secrets are marked sync: false: Render asks for them once and never reads them from git.
+services:
+  - type: web
+    name: flightdeck-api
+    runtime: node
+    plan: free
+    # Pick the region of your Neon project (Neon AWS ap-southeast-1 ↔ Render singapore).
+    region: singapore
+    branch: main
+    # --include=dev: TypeScript is a dev dependency and the build needs it, even if NODE_ENV=production.
+    buildCommand: npm ci --include=dev && npm run build
+    # Migrations run on every start (idempotent, behind an advisory lock).
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SESSION_TTL_HOURS
+        value: "12"
+      - key: OPENWEBUI_BASE_URL
+        sync: false
+      - key: OPENWEBUI_API_KEY
+        sync: false
+      - key: PROJECT_MEMORY_URL
+        value: https://project-memory-ten.vercel.app/mcp
+      - key: PROJECT_MEMORY_KEY
+        sync: false
+      - key: PROJECT_MEMORY_PROJECTS
+        value: alumni,trainers_portal_android

@@ -1,0 +1,162 @@
+# FlightDeck API (flight_deck_backend)
+
+The server behind [FlightDeck](https://github.com/mdfakihTL/flight_deck), the agentic SDLC demo app.
+It does two jobs:
+
+1. **Sign-in.** There is one account for each FlightDeck seat (the 11 people on the sign-in page) and one
+   **super admin** account. A seat account always sits in its own seat. The super admin can sit in any
+   seat, opens every screen, and is the only account that can open the **Opportunity Radar**.
+2. **The Opportunity Radar's server side** (super admin only). It sends Radar jobs to the four Radar
+   agents in TLE's Open WebUI. It also asks the team's **project memory** (an MCP code graph of
+   `alumni` and `trainers_portal_android`) what TLE's platform already has, using the Radar's own
+   key. These keys stay on the server and never reach the browser.
+
+The rest of FlightDeck's demo floor (requests, agents, budgets and so on) still runs in the browser on
+made-up data.
+
+Stack: Node 22, TypeScript, Fastify 5, node-postgres, zod. Hosted on Render, with the data in Neon
+Postgres.
+
+---
+
+## API
+
+Every answer has the same shape: `{ "success": true, "data": … }` or
+`{ "success": false, "error": { "code": "…", "message": "…" } }`.
+To make a signed-in call, send `Authorization: Bearer <token>` with the token from login.
+
+| Method and path | Who | What it does |
+|---|---|---|
+| `GET /healthz` | anyone | Checks the server and the database (Render's health check). |
+| `POST /api/auth/login` | anyone | Takes `{ username, password }` and returns `{ token, expiresAt, user }`. |
+| `GET /api/auth/me` | signed in | Returns the account behind the token. |
+| `POST /api/auth/logout` | signed in | Ends this session. |
+| `GET /api/radar/agents` | super admin | Lists which Radar agents Open WebUI has (`ready`, `missing`). |
+| `POST /api/radar/agents/ask` | super admin | Takes `{ agent, prompt }` and returns `{ text }`. Only the four Radar agent ids are accepted. |
+| `POST /api/radar/memory/ask` | super admin | Takes `{ agent, ideas[1–3], task? }`. It asks every project and returns the combined answer with `verdict`, `confidence` and `failed`. |
+| `GET /api/radar/memory/status` | super admin | Says how fresh each project's memory is (`graph_freshness`, no AI). |
+| `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
+| `GET /api/admin/audit?limit=50` | super admin | Shows recent sign-ins and Radar calls. |
+
+### How the Radar uses the project memory guide
+
+- Each call passes the two fields the guide asks for: `question` and `task`. The task is a story key,
+  `RADAR-<card id>`, for example `RADAR-employer-desk`, so every answer can be traced in project
+  memory's log under `radar-agent`.
+- The question is always the agent's fixed question (from `src/radar/radarAgents.json`) followed by up
+  to three idea cards. Email addresses and phone numbers are removed first. The browser can never send
+  a question of its own.
+- Every project in `PROJECT_MEMORY_PROJECTS` is asked at the same time. Answers marked
+  `confidence: unconfirmed` reach the agent labelled "a lead to check, not a fact". The agent is also
+  warned when a graph is behind the code (`graph_current: false`) or names routes that do not exist
+  (`unverified_routes`).
+- `trainers_portal_android` holds the Android app only, so answers about its server side will be
+  incomplete. That is a limit of project memory today.
+
+### Sign-in safety
+
+- Passwords are stored as scrypt hashes only. Tokens are 256-bit random values, and the database keeps
+  only their SHA-256. A session lasts 12 hours (`SESSION_TTL_HOURS`).
+- After 5 wrong passwords for one username, that address waits 15 minutes before it can try again. A
+  single address therefore cannot lock an account for everyone. After 10 wrong passwords within an
+  hour from anywhere, the account itself locks for 15 minutes. Login is also capped at 10 tries a
+  minute per address, and only two password checks run at a time.
+- Every sign-in, failed sign-in and Radar call is written to `audit_log`. The log never stores
+  passwords, tokens or prompts.
+
+---
+
+## Run it on a laptop
+
+```bash
+npm install
+cp .env.example .env            # then fill it in (see "Settings" below)
+npm run db:local                # a real Postgres with no Docker (PGlite), port 5433. Leave it running.
+# put the DATABASE_URL line it prints into .env
+npm run credentials:generate    # makes credentials.local.json (git-ignored): one password per account
+npm run db:setup                # creates the tables and the 12 accounts
+npm run dev                     # API on http://localhost:8080
+```
+
+Then run the FlightDeck app with `npm run dev`. Its Vite server forwards `/api` to `localhost:8080`.
+
+Tests: `npm test` (real Postgres via PGlite, including the `pg` driver over the wire), or
+`npm run coverage`.
+
+---
+
+## Deploy: Neon (database) + Render (API)
+
+### 1. Neon
+
+1. Create a project. Pick region **AWS Asia Pacific (Singapore)** so it sits next to Render's
+   Singapore region.
+2. Open **Connect** and copy the connection string. Either the pooled or the direct string works:
+   migrations use transaction-scoped locks, which are safe behind Neon's pooler. If you change
+   `sslmode=require` to `sslmode=verify-full`, the `pg` driver stops printing its SSL warning.
+
+### 2. Create the accounts (once, from your laptop)
+
+```bash
+# in .env: DATABASE_URL=<the Neon connection string>
+npm run db:setup                # uses the same credentials.local.json
+```
+
+`db:setup` prints usernames only. Existing accounts keep their passwords. To replace them all, run
+`npm run credentials:generate -- --force`, then `npm run db:seed -- --reset-passwords`. A reset also
+signs those accounts out.
+
+### 3. Render
+
+1. **New → Blueprint**, then pick this repo. `render.yaml` sets up the `flightdeck-api` web service
+   (free plan, Singapore, health check `/healthz`).
+2. When Render asks for the secret values, enter:
+   - `DATABASE_URL`: the Neon string
+   - `CORS_ORIGINS`: the FlightDeck app's Render address, for example `https://flightdeck.onrender.com`
+   - `OPENWEBUI_BASE_URL` and `OPENWEBUI_API_KEY`
+   - `PROJECT_MEMORY_KEY`: the Radar's own key (`pm_radar_…`)
+3. Deploy. Migrations run on every start. Check `https://<service>.onrender.com/healthz`.
+4. Build the FlightDeck app with `VITE_API_BASE_URL=https://<service>.onrender.com`.
+
+The free plan sleeps after 15 minutes without traffic, so the first request after that takes up to
+about a minute. The app tells people it is waking the server.
+
+**Proxy setting.** `TRUST_PROXY_HOPS=1` reads the caller's address from Render's proxy, so a faked
+`X-Forwarded-For` header is ignored. If `GET /api/admin/audit` shows the same `ip` for everyone, set it
+to `2`.
+
+---
+
+## Settings
+
+| Variable | Needed | Default | What it is |
+|---|---|---|---|
+| `DATABASE_URL` | yes | | The Neon connection string. |
+| `CORS_ORIGINS` | in production | none | The FlightDeck app's address or addresses, comma-separated, origin only. |
+| `PORT` | | 8080 (Render sets it) | |
+| `SESSION_TTL_HOURS` | | 12 | |
+| `TRUST_PROXY_HOPS` | | 1 | |
+| `LOGIN_MAX_FAILURES` / `LOGIN_FAILURE_WINDOW_MINUTES` | | 10 / 60 | When an account locks. |
+| `LOGIN_IP_MAX_FAILURES` / `LOGIN_LOCK_MINUTES` | | 5 / 15 | How many tries per address and username, and how long a lock lasts. |
+| `LOGIN_RATE_PER_MINUTE` | | 10 | Login tries per address per minute. |
+| `OPENWEBUI_BASE_URL`, `OPENWEBUI_API_KEY` | for the Radar | | TLE's Open WebUI (https only). |
+| `PROJECT_MEMORY_URL` | for the Radar | | `https://project-memory-ten.vercel.app/mcp`. A pasted `?project=` is read too. |
+| `PROJECT_MEMORY_KEY` | for the Radar | | The Radar's key (role `radar-agent`). |
+| `PROJECT_MEMORY_PROJECTS` | | `alumni` | For example `alumni,trainers_portal_android`. |
+
+## Other commands
+
+| Command | What it does |
+|---|---|
+| `npm run agents:sync` / `agents:check` | Creates or updates the four Radar agents in Open WebUI from `src/radar/radarAgents.json` and checks that each one answers. The FlightDeck app keeps a copy of this file for its labels, so change both together. |
+| `npm run user:password -- <username>` | Gives one account a new random password, signs it out everywhere, and updates `credentials.local.json`. |
+| `npm run db:migrate` | Applies new SQL files in `migrations/`. The server also does this when it starts. |
+
+## Keeping secrets safe
+
+- `.env` and `credentials.local.json` are git-ignored. Never commit them, paste them into chat or
+  tickets, or send them to an AI.
+- Give each person only their own line from `credentials.local.json`. The super admin password is for
+  the owner only.
+- If a key leaks, rotate it. Open WebUI: create a new API key. Project memory: ask the team for a new
+  Radar key. Then update the value in Render's dashboard.

@@ -1,0 +1,23 @@
+# dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# secrets: never commit
+.env
+.env.*
+!.env.example
+*.local.*
+*.local
+credentials*.json
+
+# local tools
+.pglite/
+.DS_Store
+.memsearch/
+
+# keys and dumps
+*.pem
+*.key
+*.dump
