@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -8,14 +8,14 @@ import { verifyPassword } from '../src/auth/password.js';
 import { createSession, findSessionUser, purgeOldSessions, revokeUserSessions } from '../src/auth/sessionsRepo.js';
 import { hashToken, newSessionToken } from '../src/auth/tokens.js';
 import { createPgDb, type Db } from '../src/db/db.js';
-import { migrate } from '../src/db/migrate.js';
+import { migrate, MIGRATIONS_DIR } from '../src/db/migrate.js';
 import { generateCredentials } from '../src/users/credentialsFile.js';
 import { seedAccounts } from '../src/users/seed.js';
 import { SEAT_ACCOUNTS } from '../src/users/seats.js';
 import { countUsers, findUserByUsername, listAccounts, setPassword } from '../src/users/usersRepo.js';
 import { pgliteDb, testDb } from './helpers.js';
 
-const ALL_MIGRATIONS = ['001_init.sql', '002_radar.sql', '003_radar_starter.sql'];
+const ALL_MIGRATIONS = ['001_init.sql', '002_radar.sql', '003_radar_starter.sql', '004_radar_clear_starter.sql'];
 
 describe('migrations', () => {
   it('apply once, in order, and a second run does nothing', async () => {
@@ -37,6 +37,35 @@ describe('migrations', () => {
     expect(rows.map((r) => r.name)).toEqual(['001_ok.sql']);
     const b = await db.query<{ t: string | null }>("SELECT to_regclass('b')::text AS t");
     expect(b.rows[0]?.t).toBeNull();
+    await db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('clear the Radar starter rows (004) without touching what a person scored or added', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fd-mig-'));
+    const take = (f: string) => copyFile(join(MIGRATIONS_DIR, f), join(dir, f));
+    for (const f of ['001_init.sql', '002_radar.sql', '003_radar_starter.sql']) await take(f);
+    const db = pgliteDb(await PGlite.create());
+    await migrate(db, dir);
+    const user = await db.query<{ id: number }>(
+      "INSERT INTO users (username, display_name, role, persona_id, password_hash) VALUES ('superadmin', 'S', 'super_admin', NULL, 'x') RETURNING id",
+    );
+    const by = user.rows[0]?.id;
+    await db.query("UPDATE radar_ideas SET sample = FALSE WHERE id = 'employer-desk'");
+    await db.query("INSERT INTO radar_ideas (id, title, kind, scout, created_by) VALUES ('mentors-ab12', 'Mentors', 'gap', 'inside', $1)", [by]);
+    await db.query(
+      "INSERT INTO radar_signals (id, watch, tone, headline, means, source_name, source_url, on_label, published_at, idea_id, created_by) VALUES ('mine-ab12', 'M4', 'watch', 'H', 'M', 'S', 'https://x.in', '1 Dec 2026', now(), 'pwdu-kit', $1)",
+      [by],
+    );
+    await db.query("INSERT INTO radar_runs (idea_id, job, agent, status) VALUES ('content-qa', 'memory', NULL, 'ok')");
+    await take('004_radar_clear_starter.sql');
+    expect((await migrate(db, dir)).applied).toEqual(['004_radar_clear_starter.sql']);
+    const ideas = await db.query<{ id: string }>('SELECT id FROM radar_ideas ORDER BY id');
+    expect(ideas.rows.map((r) => r.id)).toEqual(['employer-desk', 'mentors-ab12']);
+    const signals = await db.query<{ id: string; idea_id: string | null }>('SELECT id, idea_id FROM radar_signals');
+    expect(signals.rows).toEqual([{ id: 'mine-ab12', idea_id: null }]);
+    const runs = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM radar_runs');
+    expect(runs.rows[0]?.n).toBe(0);
     await db.close();
     await rm(dir, { recursive: true, force: true });
   });

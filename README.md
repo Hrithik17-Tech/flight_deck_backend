@@ -83,9 +83,11 @@ Four tables, added by `migrations/002_radar.sql`:
 - `radar_idea_events`: each card's history (created, scored with the old and new numbers, moved,
   parked). The Win/Loss agent writes its lesson from it.
 
-`migrations/003_radar_starter.sql` loads the 20 starter cards from the Radar spec and the Outside-in
-paper, marked `sample = TRUE` until a person sets each score, plus the 12 real outside signals checked
-on 15 Dec 2026. It was generated once from the app's sample data and runs once, like every migration.
+The live Radar starts empty. `migrations/003_radar_starter.sql` once loaded 20 starter cards with
+made-up sample scores and 12 outside signals; `004_radar_clear_starter.sql` removes exactly those rows
+(only if no person created them, and only cards still marked `sample`), so only real cards and signals
+remain. The sample data lives on in the app's "Understand this module" walkthrough, and the tests load
+003's SQL as their fixture.
 
 How one run goes (`src/radar/runRoutes.ts`): the page names a card and a job → the server reads the
 card and checks the job fits its stage → for Fit & Size, Proposal and "check project memory", it asks

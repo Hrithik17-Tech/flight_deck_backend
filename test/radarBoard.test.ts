@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { recentAudit } from '../src/audit/auditRepo.js';
@@ -9,7 +10,18 @@ import type { ProjectMemoryClient } from '../src/radar/projectMemory.js';
 import type { RadarRun } from '../src/radar/runsRepo.js';
 import type { RadarSignal } from '../src/radar/signalsRepo.js';
 import { UpstreamError } from '../src/radar/upstream.js';
+import { MIGRATIONS_DIR } from '../src/db/migrate.js';
 import { addUser, call, login, testApp, testDb } from './helpers.js';
+
+/**
+ * A migrated database is empty (004 removes 003's starter rows). These tests reuse those starter
+ * rows as their fixture: the same SQL, loaded again after the migrations.
+ */
+async function radarDb(): Promise<Db> {
+  const db = await testDb();
+  await db.exec(await readFile(`${MIGRATIONS_DIR}/003_radar_starter.sql`, 'utf8'));
+  return db;
+}
 
 const PW = 'kQm7-xP4r-Zt9w-Hb2n';
 
@@ -58,7 +70,7 @@ describe('the live Radar board', () => {
   const cardOf = async (id: string) => (await board()).ideas.find((i) => i.id === id) as RadarIdea;
 
   beforeAll(async () => {
-    db = await testDb();
+    db = await radarDb();
     await addUser(db, { username: 'rajiv', password: PW, role: 'head_of_tech' });
     await addUser(db, { username: 'superadmin', password: PW, role: 'super_admin' });
     seen = { chats: [], asks: [] };
@@ -93,7 +105,7 @@ describe('the live Radar board', () => {
     }
   });
 
-  it('starts with the starter cards (marked as samples) and the real outside signals', async () => {
+  it('loads the fixture cards (marked as samples) and outside signals', async () => {
     const b = await board();
     expect(b.ideas.length).toBe(20);
     expect(b.ideas.every((i) => i.sample && i.version === 1)).toBe(true);
@@ -232,8 +244,20 @@ describe('the live Radar board', () => {
 });
 
 describe('the live Radar without its outside services', () => {
-  it('still shows the board, and says what is not set up', async () => {
+  it('starts empty on a fresh database: no starter cards or signals', async () => {
     const db = await testDb();
+    await addUser(db, { username: 'superadmin', password: PW, role: 'super_admin' });
+    const app = await testApp({ db });
+    const boss = await login(app, 'superadmin', PW);
+    expect((await call<Board>(app, 'GET', '/api/radar/board', { token: boss })).body.data).toEqual({ ideas: [], signals: [], runs: [] });
+    const { rows } = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM radar_idea_events');
+    expect(rows[0]?.n).toBe(0);
+    await app.close();
+    await db.close();
+  });
+
+  it('still shows the board, and says what is not set up', async () => {
+    const db = await radarDb();
     await addUser(db, { username: 'superadmin', password: PW, role: 'super_admin' });
     const app = await testApp({ db });
     const boss = await login(app, 'superadmin', PW);
@@ -248,7 +272,7 @@ describe('the live Radar without its outside services', () => {
   });
 
   it('runs the agent from the card alone when project memory does not answer, and lets one run out per card and three in all', async () => {
-    const db = await testDb();
+    const db = await radarDb();
     await addUser(db, { username: 'superadmin', password: PW, role: 'super_admin' });
     const seen: Seen = { chats: [], asks: [] };
     let open: () => void = () => undefined;
