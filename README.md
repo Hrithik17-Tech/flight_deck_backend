@@ -49,8 +49,8 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `POST /api/radar/ideas/:id/run` | super admin | `{ job }`: `memory` (project memory only), `size` (Fit & Size), `propose` (Proposal) or `lesson` (Win/Loss), each only at the stages it fits. Returns the saved `run`, which may have `status: "error"` and the reason. One run per card at a time. |
 | `POST /api/radar/ideas/:id/delete` | super admin | `{ version }`. Deletes the card with its runs and history; signals that fed it stay, unlinked. The audit log keeps what it was. |
 | `GET /api/radar/automations` | super admin | The two card-building automations (`outside_cards`, `inside_cards`): on or off, tested, runs today, last run, and whether the daily schedule is set up. |
-| `POST /api/radar/automations/:id/test` | super admin | Runs it as a test: the Card Builder says which cards it would make; nothing is made. Needed once before it can run or be switched on. |
-| `POST /api/radar/automations/:id/run` | super admin | Runs it for real: makes the cards as spotted, marked as built by the agent. At most 3 real runs a day per automation. |
+| `POST /api/radar/automations/:id/test` | super admin | Runs it as a test: the agent says what it would make; nothing is made. A test that finds nothing new still counts. One test (or one successful run) is needed before it can be switched on. |
+| `POST /api/radar/automations/:id/run` | super admin | Runs it for real (no test needed first): makes the cards (or, for news, the signals), marked as made by the agent. At most 3 real runs a day per automation. |
 | `POST /api/radar/automations/:id/switch` | super admin | `{ on }`. Only a switched-on automation runs on the daily schedule. |
 | `POST /api/radar/automations/tick` | scheduler key | `Authorization: Bearer <RADAR_CRON_TOKEN>`. Answers 202 at once, then runs each switched-on automation that has not made a real run today. Called by `.github/workflows/radar-daily.yml` at 7:00 AM IST. |
 | `GET /api/radar/context` | super admin | Business context: every source (notes and files, without their text), counts per topic, upload limits. |

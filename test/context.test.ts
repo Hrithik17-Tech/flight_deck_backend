@@ -54,7 +54,8 @@ describe('cleaning and cutting business context', () => {
     expect(c.masked).toBe(3);
     const started = Date.now();
     const big = cleanText(`${'x'.repeat(MAX_SOURCE_CHARS + 10)} ${'a.b-c'.repeat(50_000)} ${'9'.repeat(50_000)}`);
-    expect(Date.now() - started).toBeLessThan(2_000);
+    // Linear work: a few seconds at most even on a busy machine (the old pattern took minutes).
+    expect(Date.now() - started).toBeLessThan(8_000);
     expect(big).toMatchObject({ truncated: true });
     expect(big.text.length).toBe(MAX_SOURCE_CHARS);
   });

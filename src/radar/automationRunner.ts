@@ -11,6 +11,7 @@ import type { ProjectMemoryClient } from './projectMemory.js';
 import { reasonOf } from './routeHelpers.js';
 import { insertRun, setRunResult, type NewRun, type RadarRun, type RunMemory, type RunResult } from './runsRepo.js';
 import { runNews } from './newsRunner.js';
+import { NEWS_SCOUT } from './newsScout.js';
 import { linkSignals, listSignals, markBuiltFrom, type RadarSignal } from './signalsRepo.js';
 import type { Fetch } from './upstream.js';
 
@@ -56,7 +57,6 @@ async function checkAllowed(d: RunnerDeps, id: AutomationId, opts: RunOptions): 
   if (id === 'inside_cards' && !d.projectMemory) throw NOT_SET_UP('Project memory');
   const counts = await runsToday(d.db, id, d.now());
   if (opts.dry && counts.tests >= MAX_TESTS_PER_DAY) throw new HttpError(429, 'daily_cap', `This automation has had its ${MAX_TESTS_PER_DAY} tests today. Try again tomorrow.`);
-  if (!opts.dry && !auto.tested_at) throw new HttpError(409, 'not_tested', 'Test it first: a test shows the cards it would build and builds nothing.');
   if (!opts.dry && counts.real >= MAX_REAL_RUNS_PER_DAY) throw new HttpError(429, 'daily_cap', `This automation has made its ${MAX_REAL_RUNS_PER_DAY} runs today. It can run again tomorrow.`);
   return Number(auto.max_cards_per_run);
 }
@@ -78,11 +78,40 @@ async function gather(d: RunnerDeps, id: AutomationId, known: Known, max: number
   return { prompt: insidePrompt(looked.combined.text, known, max, dry), about: `business goals programmes learners employers ${looked.combined.text.slice(0, 600)}`, signals: [], projects: looked.combined.projects.map((p) => p.project), memory };
 }
 
+/**
+ * One run of an automation. A test that finds nothing new to read is still a test that worked (it is
+ * kept as a run with a note), so switching on never stalls on a quiet day. A real run that works counts
+ * as tested too; only switching on needs one of the two first.
+ */
 export async function runAutomation(d: RunnerDeps, id: AutomationId, opts: RunOptions): Promise<RadarRun> {
   const max = await checkAllowed(d, id, opts);
-  if (id === 'news_signals') {
-    return runNews({ db: d.db, openWebUI: d.openWebUI as OpenWebUIClient, now: d.now, ...(d.fetchNews ? { fetchNews: d.fetchNews } : {}) }, opts, max, () => markTested(d.db, id, opts.actor));
+  const started = d.now();
+  try {
+    const run =
+      id === 'news_signals'
+        ? await runNews({ db: d.db, openWebUI: d.openWebUI as OpenWebUIClient, now: d.now, ...(d.fetchNews ? { fetchNews: d.fetchNews } : {}) }, opts, max, () => markTested(d.db, id, opts.actor))
+        : await buildCards(d, id, opts, max);
+    if (!opts.dry && run.status === 'ok') await markTested(d.db, id, opts.actor);
+    return run;
+  } catch (e) {
+    if (!(opts.dry && e instanceof HttpError && e.code === 'nothing_to_do')) throw e;
+    const run = await insertRun(d.db, {
+      ideaId: null,
+      job: JOB_OF[id],
+      agent: id === 'news_signals' ? NEWS_SCOUT : CARD_BUILDER,
+      status: 'ok',
+      dry: true,
+      automation: id,
+      userId: opts.actor?.id ?? null,
+      durationMs: d.now() - started,
+      result: { cards: [], skipped: [], ...(id === 'news_signals' ? { signals: [] } : {}), note: e.message },
+    });
+    await markTested(d.db, id, opts.actor);
+    return run;
   }
+}
+
+async function buildCards(d: RunnerDeps, id: AutomationId, opts: RunOptions, max: number): Promise<RadarRun> {
   const started = d.now();
   const [ideas, rejected] = await Promise.all([listIdeas(d.db), rejectedTitles(d.db)]);
   const known: Known = { titles: ideas.map((i) => i.title), rejected };

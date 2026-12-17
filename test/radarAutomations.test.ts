@@ -75,11 +75,15 @@ describe('the live Radar’s card-building automations', () => {
     expect((await call(app, 'POST', '/api/radar/automations/nope/test', { token: boss, body: {} })).status).toBe(400);
   });
 
-  it('cannot run or switch on before a test, and has nothing to build from with no fresh signal', async () => {
-    expect((await call(app, 'POST', '/api/radar/automations/outside_cards/run', { token: boss, body: {} })).body.error?.code).toBe('not_tested');
+  it('cannot switch on before a test; with no fresh signal a run says so, and a test still counts', async () => {
     expect((await call(app, 'POST', '/api/radar/automations/outside_cards/switch', { token: boss, body: { on: true } })).body.error?.code).toBe('not_tested');
-    const empty = await call(app, 'POST', '/api/radar/automations/outside_cards/test', { token: boss, body: {} });
-    expect(empty.body.error).toMatchObject({ code: 'nothing_to_do', message: expect.stringContaining('Add a signal first') });
+    const run = await call(app, 'POST', '/api/radar/automations/outside_cards/run', { token: boss, body: {} });
+    expect(run.body.error).toMatchObject({ code: 'nothing_to_do', message: expect.stringContaining('Add a signal first') });
+    // A quiet test is still a test: kept as a run with a note, and it unlocks switching on.
+    const empty = await call<{ run: RadarRun }>(app, 'POST', '/api/radar/automations/outside_cards/test', { token: boss, body: {} });
+    expect(empty.body.data?.run).toMatchObject({ status: 'ok', dry: true, result: { cards: [], note: expect.stringContaining('Add a signal first') } });
+    expect((await auto('outside_cards')).testedAt).toBeDefined();
+    await db.query("UPDATE radar_automations SET tested_at = NULL WHERE id = 'outside_cards'");
   });
 
   it('tests outside: says which cards it would build from the signal, and builds nothing', async () => {
