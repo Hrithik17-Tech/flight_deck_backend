@@ -2,14 +2,17 @@ import type { FastifyInstance } from 'fastify';
 import type { Guards } from '../auth/guard.js';
 import type { Db, Queryable } from '../db/db.js';
 import { HttpError, ok } from '../http/envelope.js';
-import { dayLabel, IdeaIdParam, istDayIso, MoveBody, NewIdeaBody, NewSignalBody, ParkBody, ScoreBody } from './boardSchemas.js';
+import { dayLabel, DeleteBody, IdeaIdParam, istDayIso, MoveBody, NewIdeaBody, NewSignalBody, ParkBody, ScoreBody } from './boardSchemas.js';
 import { checkMove, checkPark, checkScore, ideaIdFor, type Check } from './ideaRules.js';
+import { sameTitle } from './cardBuilder.js';
 import {
+  deleteIdea,
   findIdea,
   insertEvent,
   insertIdea,
   listEvents,
   listIdeas,
+  rememberRejected,
   scoreOf,
   updateParked,
   updateScore,
@@ -141,6 +144,23 @@ export function registerBoardRoutes(app: FastifyInstance, deps: BoardDeps): void
     });
     await audit(req, { action: 'radar.idea_scored', outcome: 'ok', detail: { idea: id } });
     return ok({ idea });
+  });
+
+  /**
+   * Gone for good, with its runs and history; signals that fed it stay, unlinked. The audit log keeps
+   * what it was, and its title is remembered so the Card Builder never makes it again.
+   */
+  app.post('/api/radar/ideas/:id/delete', admin, async (req) => {
+    const { id } = parseOr400(IdeaIdParam, req.params);
+    const { version } = parseOr400(DeleteBody, req.body);
+    const gone = await db.transaction(async (tx) => {
+      const current = await lockedAt(tx, id, version);
+      await deleteIdea(tx, id);
+      await rememberRejected(tx, sameTitle(current.title), current.title, actorOf(req));
+      return current;
+    });
+    await audit(req, { action: 'radar.idea_deleted', outcome: 'ok', detail: { idea: id, title: gone.title, kind: gone.kind, stage: gone.stage, origin: gone.origin } });
+    return ok({ deleted: id });
   });
 
   app.post('/api/radar/signals', admin, async (req, reply) => {

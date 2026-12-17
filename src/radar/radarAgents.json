@@ -38,6 +38,16 @@
       "temperature": 0.2,
       "description": "FlightDeck Opportunity Radar: writes the lesson from a finished 30-day test or bid into the case file.",
       "job": "Your job: write the lesson from the finished 30-day test or bid you are given: what happened, why, and what the next score should learn. If the inputs do not say why, say what to find out."
+    },
+    {
+      "id": "flightdeck-card-builder",
+      "crewId": "card-builder",
+      "name": "FlightDeck Card Builder",
+      "baseModel": "gpt-4.1",
+      "temperature": 0.2,
+      "description": "FlightDeck Opportunity Radar: turns new outside signals, or what project memory finds in TLE's own apps, into spotted idea cards for a person to check.",
+      "job": "Your job: turn the inputs into new idea cards for TLE's Opportunity Radar. The inputs are either outside signals (public news, each with an id) or what the team's project memory says about TLE's own apps. Make at most as many cards as the job asks for, and only for new work the inputs clearly support. Skip anything already on the Radar (its cards are listed in the inputs). Never invent facts, numbers, names or links. Each card has a short title (under 80 characters), one plain sentence on what it is and who it helps (under 300 characters), a kind (leak: people we already reach but lose; gap: demand or a feature we cannot serve yet; bet: new customers or new money outside TLE; threat: a move by others that could cost us learners), and for outside signals the ids of the signals it comes from. Zero cards is a good answer when nothing new is supported.",
+      "reply": "Reply with one JSON object only, with no markdown, code fence or other text: {\"cards\": [{\"title\": \"...\", \"plain\": \"...\", \"kind\": \"leak|gap|bet|threat\", \"from\": [\"signal id\"]}]}."
     }
   ]
 }

@@ -16,7 +16,11 @@ export interface LookupResult {
 const reasonOf = (e: unknown): string => (e instanceof Error ? e.message : 'No answer.');
 
 export async function lookUpMemory(client: ProjectMemoryClient, template: string, ideas: readonly MemoryIdea[], task: string): Promise<LookupResult> {
-  const question = memoryQuestion(template, ideas);
+  return askEveryProject(client, memoryQuestion(template, ideas), task);
+}
+
+/** One fixed question (no cards), asked of every project at once. */
+export async function askEveryProject(client: ProjectMemoryClient, question: string, task: string): Promise<LookupResult> {
   const settled = await Promise.allSettled(client.projects.map((p) => client.ask(p, question, task)));
   const answered: ProjectAnswer[] = settled.flatMap((s, i) => (s.status === 'fulfilled' ? [{ project: client.projects[i] ?? '', ...s.value }] : []));
   const failed = settled.flatMap((s, i) => (s.status === 'rejected' ? [{ project: client.projects[i] ?? '', reason: reasonOf(s.reason) }] : []));

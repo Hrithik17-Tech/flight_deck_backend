@@ -43,6 +43,8 @@ export interface Config {
   logLevel: string;
   openWebUI?: OpenWebUIConfig;
   projectMemory?: ProjectMemoryConfig;
+  /** The scheduler's key for POST /api/radar/automations/tick (GitHub Actions sends it). Unset: no scheduled runs. */
+  radarCronToken?: string;
 }
 
 export class ConfigError extends Error {
@@ -77,6 +79,7 @@ const EnvSchema = z.object({
   PROJECT_MEMORY_URL: optionalText,
   PROJECT_MEMORY_KEY: optionalText,
   PROJECT_MEMORY_PROJECTS: z.string().trim().default('alumni'),
+  RADAR_CRON_TOKEN: z.string().trim().refine((v) => v === '' || v.length >= 32, 'RADAR_CRON_TOKEN must be at least 32 characters (eg openssl rand -hex 32).').default(''),
 });
 
 type Env = z.infer<typeof EnvSchema>;
@@ -156,6 +159,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     logLevel: e.LOG_LEVEL,
     ...(openWebUI ? { openWebUI } : {}),
     ...(projectMemory ? { projectMemory } : {}),
+    ...(e.RADAR_CRON_TOKEN ? { radarCronToken: e.RADAR_CRON_TOKEN } : {}),
   };
 }
 

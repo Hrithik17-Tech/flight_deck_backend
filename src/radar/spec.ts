@@ -16,6 +16,8 @@ export interface RadarAgentSpec {
   job: string;
   /** Set for agents that check the team's project memory first: the fixed question it asks. */
   memoryQuestion?: string;
+  /** Replaces the shared plain-text reply rule, eg the Card Builder's JSON. */
+  reply?: string;
 }
 
 export const RADAR_RULES: string = spec.rules;

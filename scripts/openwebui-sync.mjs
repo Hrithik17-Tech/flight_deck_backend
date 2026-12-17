@@ -53,6 +53,15 @@ const NO_TOOLS = {
   code_interpreter: false, terminal: false, memory: false, builtin_tools: false, citations: false, status_updates: false,
 };
 
+/** The shared rules, with an agent's own reply format (eg JSON) in place of the plain-text one when it has one. */
+function rulesFor(spec, agent) {
+  const rules = spec.rules.replace('{name}', agent.name);
+  if (!agent.reply) return rules;
+  const at = rules.indexOf('Reply in plain text');
+  if (at < 0) throw new Error('radarAgents.json: the shared rules no longer contain "Reply in plain text".');
+  return `${rules.slice(0, at)}${agent.reply}`;
+}
+
 function formFor(spec, agent) {
   return {
     id: agent.id,
@@ -64,7 +73,7 @@ function formFor(spec, agent) {
       capabilities: NO_TOOLS,
       tags: [{ name: 'flightdeck' }],
     },
-    params: { system: `${spec.rules.replace('{name}', agent.name)}\n\n${agent.job}`, temperature: agent.temperature },
+    params: { system: `${rulesFor(spec, agent)}\n\n${agent.job}`, temperature: agent.temperature },
     // No grants: private to the owner of this API key.
     access_grants: [],
     is_active: true,

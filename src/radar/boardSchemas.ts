@@ -62,6 +62,8 @@ export const MoveBody = z.object({
   version: z.number().int().min(1),
 });
 
+export const DeleteBody = z.object({ version: z.number().int().min(1) });
+
 export const ParkBody = z.object({
   parked: z.boolean(),
   version: z.number().int().min(1),

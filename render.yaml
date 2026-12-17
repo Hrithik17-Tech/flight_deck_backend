@@ -42,3 +42,7 @@ services:
         sync: false
       - key: PROJECT_MEMORY_PROJECTS
         value: alumni,trainers_portal_android
+      # The daily scheduler's key (GitHub Actions sends it to /api/radar/automations/tick). Same value as
+      # the repository secret RADAR_CRON_TOKEN. Unset: the Radar's automations run only when pressed.
+      - key: RADAR_CRON_TOKEN
+        sync: false

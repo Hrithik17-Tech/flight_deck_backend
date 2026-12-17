@@ -47,6 +47,12 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `POST /api/radar/ideas/:id/move` | super admin | `{ to, version }` along the loop: scored → board pick → building → 30-day test → scaled, or stopped. Never to the board while an outside decision waits. |
 | `POST /api/radar/ideas/:id/park` | super admin | `{ parked, version }`, scored cards only. |
 | `POST /api/radar/ideas/:id/run` | super admin | `{ job }`: `memory` (project memory only), `size` (Fit & Size), `propose` (Proposal) or `lesson` (Win/Loss), each only at the stages it fits. Returns the saved `run`, which may have `status: "error"` and the reason. One run per card at a time. |
+| `POST /api/radar/ideas/:id/delete` | super admin | `{ version }`. Deletes the card with its runs and history; signals that fed it stay, unlinked. The audit log keeps what it was. |
+| `GET /api/radar/automations` | super admin | The two card-building automations (`outside_cards`, `inside_cards`): on or off, tested, runs today, last run, and whether the daily schedule is set up. |
+| `POST /api/radar/automations/:id/test` | super admin | Runs it as a test: the Card Builder says which cards it would make; nothing is made. Needed once before it can run or be switched on. |
+| `POST /api/radar/automations/:id/run` | super admin | Runs it for real: makes the cards as spotted, marked as built by the agent. At most 3 real runs a day per automation. |
+| `POST /api/radar/automations/:id/switch` | super admin | `{ on }`. Only a switched-on automation runs on the daily schedule. |
+| `POST /api/radar/automations/tick` | scheduler key | `Authorization: Bearer <RADAR_CRON_TOKEN>`. Answers 202 at once, then runs each switched-on automation that has not made a real run today. Called by `.github/workflows/radar-daily.yml` at 7:00 AM IST. |
 | `POST /api/radar/signals` | super admin | Adds a public news item `{ watch (M1–M9), tone, headline, means, sourceName, sourceUrl (https), publishedOn, ideaId? }`. The link is stored and shown, never fetched by the server. |
 | `POST /api/radar/scan` | super admin | The Market Scout reads the 8 newest open signals and the open cards. Returns the saved `run`. |
 | `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
@@ -88,6 +94,27 @@ made-up sample scores and 12 outside signals; `004_radar_clear_starter.sql` remo
 (only if no person created them, and only cards still marked `sample`), so only real cards and signals
 remain. The sample data lives on in the app's "Understand this module" walkthrough, and the tests load
 003's SQL as their fixture.
+
+**Card-building automations** (`src/radar/automationRunner.ts`, migration `005_radar_automations.sql`).
+A fifth agent, **Card Builder** (`flightdeck-card-builder`, gpt-4.1), answers in JSON only:
+
+- `outside_cards`: reads up to 8 outside signals that no card uses yet, and the cards already on the Radar.
+  Each card it makes must name the signals it comes from; those signals then point at the card.
+- `inside_cards`: Flight Control first asks every project in project memory a fixed question (half-built
+  features, things users cannot do, slow manual steps, unused data; task `RADAR-inside-scan`), then the Card
+  Builder turns the answer into leak or gap cards for TLE's own apps.
+
+Each outside signal is read once (`radar_signals.built_from_at`), and a deleted card's title goes to
+`radar_rejected_cards`: the Card Builder is told about those and they are never made again.
+Every card is cleaned, compared with what is already on the Radar (titles are compared loosely), capped at
+3 a run, and made as **spotted** with `origin = 'agent'` and the run that built it. A person still scores,
+picks or deletes it. Rules: a test first, then switch on; 3 real runs and 10 tests a day each; one run per
+automation at a time; a scheduled run only for a switched-on automation that has not run today.
+
+**The daily schedule.** Render's free plan sleeps, so the server keeps no timer. GitHub Actions calls the
+tick route each morning instead. To turn it on: make a key (`openssl rand -hex 32`), set it as
+`RADAR_CRON_TOKEN` in Render's dashboard and as a repository secret with the same name on GitHub. Run the
+workflow once by hand (Actions → Radar daily automations → Run workflow) to check it.
 
 How one run goes (`src/radar/runRoutes.ts`): the page names a card and a job → the server reads the
 card and checks the job fits its stage → for Fit & Size, Proposal and "check project memory", it asks
@@ -198,12 +225,13 @@ address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Che
 | `PROJECT_MEMORY_URL` | for the Radar | | `https://project-memory-ten.vercel.app/mcp`. A pasted `?project=` is read too. |
 | `PROJECT_MEMORY_KEY` | for the Radar | | The Radar's key (role `radar-agent`). |
 | `PROJECT_MEMORY_PROJECTS` | | `alumni` | For example `alumni,trainers_portal_android`. |
+| `RADAR_CRON_TOKEN` | for the daily schedule | | 32+ characters. The same value as the GitHub repository secret `RADAR_CRON_TOKEN`. |
 
 ## Other commands
 
 | Command | What it does |
 |---|---|
-| `npm run agents:sync` / `agents:check` | Creates or updates the four Radar agents in Open WebUI from `src/radar/radarAgents.json` and checks that each one answers. The FlightDeck app keeps a copy of this file for its labels, so change both together. |
+| `npm run agents:sync` / `agents:check` | Creates or updates the five Radar agents in Open WebUI from `src/radar/radarAgents.json` and checks that each one answers. The FlightDeck app keeps a copy of this file for its labels, so change both together. |
 | `npm run user:password -- <username>` | Gives one account a new random password, signs it out everywhere, and updates `credentials.local.json`. Use it when someone forgets a password they changed themselves; the file does not know passwords people picked in the app. |
 | `npm run db:migrate` | Applies new SQL files in `migrations/`. The server also does this when it starts. |
 

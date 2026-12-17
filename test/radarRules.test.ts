@@ -23,6 +23,7 @@ const idea = (over: Partial<RadarIdea> = {}): RadarIdea => ({
   runCostPerYear: 120_000,
   weeksToProof: 3,
   sample: true,
+  origin: 'person',
   version: 1,
   updatedAt: '2026-12-16T00:00:00.000Z',
   ...over,
@@ -39,6 +40,7 @@ const signal = (over: Partial<RadarSignal> = {}): RadarSignal => ({
   onLabel: '1 Dec 2026',
   publishedAt: '2026-12-01T00:00:00.000Z',
   missed: false,
+  builtFrom: false,
   ...over,
 });
 

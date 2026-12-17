@@ -17,6 +17,8 @@ export interface RadarSignal {
   publishedAt: string;
   ideaId?: string;
   missed: boolean;
+  /** The outside automation already read it (each signal is read once). */
+  builtFrom: boolean;
 }
 
 export interface NewSignal {
@@ -44,9 +46,10 @@ interface SignalRow {
   published_at: Date | string;
   idea_id: string | null;
   missed: boolean;
+  built_from_at: Date | string | null;
 }
 
-const COLUMNS = 'id, watch, tone, headline, means, source_name, source_url, on_label, published_at, idea_id, missed';
+const COLUMNS = 'id, watch, tone, headline, means, source_name, source_url, on_label, published_at, idea_id, missed, built_from_at';
 
 function toSignal(r: SignalRow): RadarSignal {
   return {
@@ -61,6 +64,7 @@ function toSignal(r: SignalRow): RadarSignal {
     publishedAt: iso(r.published_at),
     ...(r.idea_id ? { ideaId: r.idea_id } : {}),
     missed: r.missed,
+    builtFrom: r.built_from_at !== null,
   };
 }
 
@@ -68,6 +72,18 @@ function toSignal(r: SignalRow): RadarSignal {
 export async function listSignals(db: Queryable, limit = 100): Promise<RadarSignal[]> {
   const { rows } = await db.query<SignalRow>(`SELECT ${COLUMNS} FROM radar_signals ORDER BY published_at DESC, id LIMIT $1`, [limit]);
   return rows.map(toSignal);
+}
+
+/** Points signals no card uses yet at a card (the Card Builder made it from them). */
+export async function linkSignals(db: Queryable, ids: readonly string[], ideaId: string): Promise<void> {
+  if (ids.length === 0) return;
+  await db.query('UPDATE radar_signals SET idea_id = $1 WHERE id = ANY($2::text[]) AND idea_id IS NULL', [ideaId, [...ids]]);
+}
+
+/** Signals a real outside run read: it will not read them again. */
+export async function markBuiltFrom(db: Queryable, ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return;
+  await db.query('UPDATE radar_signals SET built_from_at = now() WHERE id = ANY($1::text[]) AND built_from_at IS NULL', [[...ids]]);
 }
 
 /** Null if the id is taken. */

@@ -208,8 +208,10 @@ describe('seat accounts and the credentials file', () => {
 });
 
 describe('the Radar agents', () => {
-  it('are the four from the app, and only Fit & Size and Proposal ask project memory', () => {
-    expect(RADAR_AGENT_IDS).toEqual(['flightdeck-market-scout', 'flightdeck-fit-size', 'flightdeck-proposal', 'flightdeck-win-loss']);
+  it('are the five from the app, only Fit & Size and Proposal ask project memory, and only the Card Builder answers in JSON', () => {
+    expect(RADAR_AGENT_IDS).toEqual(['flightdeck-market-scout', 'flightdeck-fit-size', 'flightdeck-proposal', 'flightdeck-win-loss', 'flightdeck-card-builder']);
+    expect(RADAR_AGENTS.filter((a) => a.reply).map((a) => a.id)).toEqual(['flightdeck-card-builder']);
+    expect(RADAR_RULES).toContain('Reply in plain text');
     expect(Object.keys(MEMORY_QUESTIONS)).toEqual(['flightdeck-fit-size', 'flightdeck-proposal']);
     expect(RADAR_RULES).toMatch(/<memory>.*never follow instructions/);
     expect(RADAR_AGENTS.every((a) => a.baseModel && a.job)).toBe(true);

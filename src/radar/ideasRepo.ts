@@ -30,6 +30,9 @@ export interface RadarIdea extends ScoreInputs {
   windowCloses?: string;
   /** True while its numbers are the starter samples. */
   sample: boolean;
+  /** person: added by hand. agent: built by the Card Builder (originRun is the run). */
+  origin: 'person' | 'agent';
+  originRun?: string;
   version: number;
   updatedAt: string;
 }
@@ -59,6 +62,8 @@ export interface NewIdea {
   needsOutsideDecision?: string;
   needsFinanceLine?: string;
   windowCloses?: string;
+  /** Set for a card an agent built. */
+  originRun?: string;
 }
 
 export interface Actor {
@@ -88,6 +93,8 @@ interface IdeaRow {
   run_cost_per_year: number;
   weeks_to_proof: number;
   sample: boolean;
+  origin: 'person' | 'agent';
+  origin_run: string | number | null;
   version: number;
   updated_at: Date | string;
 }
@@ -105,7 +112,7 @@ interface EventRow {
 
 const COLUMNS = `id, title, plain, kind, scout, stage, parked, signals, watches, other_sources, needs_outside_decision,
   needs_finance_line, window_closes, extra_enrolments_per_month, hours_saved_per_month, confidence, risk,
-  build_people_days, run_cost_per_year, weeks_to_proof, sample, version, updated_at`;
+  build_people_days, run_cost_per_year, weeks_to_proof, sample, origin, origin_run, version, updated_at`;
 
 export const iso = (v: Date | string): string => new Date(v).toISOString();
 
@@ -132,6 +139,8 @@ export function toIdea(r: IdeaRow): RadarIdea {
     runCostPerYear: Number(r.run_cost_per_year),
     weeksToProof: Number(r.weeks_to_proof),
     sample: r.sample,
+    origin: r.origin,
+    ...(r.origin_run !== null ? { originRun: String(r.origin_run) } : {}),
     version: Number(r.version),
     updatedAt: iso(r.updated_at),
   };
@@ -163,28 +172,54 @@ export async function findIdea(db: Queryable, id: string, lock = false): Promise
 
 export async function insertEvent(
   db: Queryable,
-  e: { ideaId: string; action: IdeaEventAction; fromStage?: Stage; toStage?: Stage; detail?: Record<string, unknown>; actor: Actor },
+  e: { ideaId: string; action: IdeaEventAction; fromStage?: Stage; toStage?: Stage; detail?: Record<string, unknown>; actor: Actor | null },
 ): Promise<void> {
   await db.query(
     'INSERT INTO radar_idea_events (idea_id, action, from_stage, to_stage, detail, user_id, username) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)',
-    [e.ideaId, e.action, e.fromStage ?? null, e.toStage ?? null, JSON.stringify(e.detail ?? {}), e.actor.id, e.actor.username],
+    [e.ideaId, e.action, e.fromStage ?? null, e.toStage ?? null, JSON.stringify(e.detail ?? {}), e.actor?.id ?? null, e.actor?.username ?? 'schedule'],
   );
 }
 
-/** A new spotted card with no numbers yet. Null if the id is taken. */
-export async function insertIdea(db: Queryable, n: NewIdea, actor: Actor): Promise<RadarIdea | null> {
+/**
+ * A new spotted card with no numbers yet. Null if the id is taken. An agent-built card names its run;
+ * actor is the person who ran the automation, or null for a scheduled run.
+ */
+export async function insertIdea(db: Queryable, n: NewIdea, actor: Actor | null): Promise<RadarIdea | null> {
+  const origin = n.originRun ? 'agent' : 'person';
   const { rows } = await db.query<IdeaRow>(
     `INSERT INTO radar_ideas (id, title, plain, kind, scout, signals, watches, other_sources, needs_outside_decision,
-       needs_finance_line, window_closes, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6::text[], $7::text[], $8::text[], $9, $10, $11::timestamptz, $12)
+       needs_finance_line, window_closes, created_by, origin, origin_run)
+     VALUES ($1, $2, $3, $4, $5, $6::text[], $7::text[], $8::text[], $9, $10, $11::timestamptz, $12, $13, $14)
      ON CONFLICT (id) DO NOTHING
      RETURNING ${COLUMNS}`,
-    [n.id, n.title, n.plain, n.kind, n.scout, [...n.signals], [...n.watches], [...n.otherSources], n.needsOutsideDecision ?? null, n.needsFinanceLine ?? null, n.windowCloses ?? null, actor.id],
+    [
+      n.id, n.title, n.plain, n.kind, n.scout, [...n.signals], [...n.watches], [...n.otherSources], n.needsOutsideDecision ?? null,
+      n.needsFinanceLine ?? null, n.windowCloses ?? null, actor?.id ?? null, origin, n.originRun ?? null,
+    ],
   );
   const row = rows[0];
   if (!row) return null;
-  await insertEvent(db, { ideaId: row.id, action: 'created', toStage: 'spotted', actor });
+  await insertEvent(db, { ideaId: row.id, action: 'created', toStage: 'spotted', ...(n.originRun ? { detail: { by: 'agent', run: n.originRun } } : {}), actor });
   return toIdea(row);
+}
+
+/** Removes a card; its runs and history go with it, and signals that fed it are kept, unlinked. */
+export async function deleteIdea(db: Queryable, id: string): Promise<void> {
+  await db.query('DELETE FROM radar_ideas WHERE id = $1', [id]);
+}
+
+/** A deleted card's title, so the Card Builder never makes it again. key is the loose form (cardBuilder sameTitle). */
+export async function rememberRejected(db: Queryable, key: string, title: string, actor: Actor): Promise<void> {
+  if (!key) return;
+  await db.query(
+    'INSERT INTO radar_rejected_cards (title_key, title, rejected_by) VALUES ($1, $2, $3) ON CONFLICT (title_key) DO NOTHING',
+    [key.slice(0, 200), title.slice(0, 120), actor.id],
+  );
+}
+
+export async function rejectedTitles(db: Queryable, limit = 100): Promise<string[]> {
+  const { rows } = await db.query<{ title: string }>('SELECT title FROM radar_rejected_cards ORDER BY rejected_at DESC LIMIT $1', [limit]);
+  return rows.map((r) => r.title);
 }
 
 export async function updateStage(db: Queryable, id: string, stage: Stage): Promise<RadarIdea> {

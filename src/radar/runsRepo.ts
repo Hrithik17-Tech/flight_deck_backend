@@ -8,6 +8,13 @@ import type { CombinedAnswer } from './memoryRules.js';
 export const MAX_REPLY_STORED = 4_000;
 export const MAX_ERROR_STORED = 500;
 
+/** What a card-building run did. */
+export interface RunResult {
+  cards: { id?: string; title: string; kind: string }[];
+  skipped: { title: string; reason: string }[];
+  note?: string;
+}
+
 /** What project memory said before the agent got its job, as stored with the run. */
 export type RunMemory =
   | ({ used: true; failed: { project: string; reason: string }[] } & CombinedAnswer)
@@ -27,6 +34,9 @@ export interface RadarRun {
   task?: string;
   durationMs?: number;
   by?: string;
+  automation?: string;
+  dry?: boolean;
+  result?: RunResult;
   at: string;
 }
 
@@ -41,7 +51,11 @@ export interface NewRun {
   prompt?: string;
   task?: string;
   durationMs: number;
-  userId: number;
+  /** Null for a scheduled run. */
+  userId: number | null;
+  automation?: string;
+  dry?: boolean;
+  result?: RunResult;
 }
 
 interface RunRow {
@@ -57,6 +71,9 @@ interface RunRow {
   task: string | null;
   duration_ms: number | null;
   username: string | null;
+  automation: string | null;
+  dry: boolean;
+  result: RunResult | null;
   created_at: Date | string;
 }
 
@@ -82,21 +99,25 @@ function toRun(r: RunRow): RadarRun {
     ...(r.task ? { task: r.task } : {}),
     ...(r.duration_ms !== null ? { durationMs: Number(r.duration_ms) } : {}),
     ...(r.username ? { by: r.username } : {}),
+    ...(r.automation ? { automation: r.automation } : {}),
+    ...(r.dry ? { dry: true } : {}),
+    ...(r.result ? { result: r.result } : {}),
     at: iso(r.created_at),
   };
 }
 
 const SELECT = (withPrompt: boolean) => `SELECT r.id, r.idea_id, r.job, r.agent, r.status, r.reply, r.error, r.memory,${withPrompt ? ' r.prompt,' : ''}
-  r.task, r.duration_ms, u.username, r.created_at
+  r.task, r.duration_ms, u.username, r.automation, r.dry, r.result, r.created_at
   FROM radar_runs r LEFT JOIN users u ON u.id = r.created_by`;
 
 export async function insertRun(db: Queryable, n: NewRun): Promise<RadarRun> {
   const { rows } = await db.query<{ id: string | number }>(
-    `INSERT INTO radar_runs (idea_id, job, agent, status, reply, error, memory, prompt, task, duration_ms, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11) RETURNING id`,
+    `INSERT INTO radar_runs (idea_id, job, agent, status, reply, error, memory, prompt, task, duration_ms, created_by, automation, dry, result)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14::jsonb) RETURNING id`,
     [
       n.ideaId, n.job, n.agent, n.status, capTo(n.reply, MAX_REPLY_STORED), capTo(n.error, MAX_ERROR_STORED),
       n.memory ? JSON.stringify(n.memory, (_k, v: unknown) => (typeof v === 'string' ? noNul(v) : v)) : null, n.prompt === undefined ? null : noNul(n.prompt), n.task ?? null, Math.max(0, Math.round(n.durationMs)), n.userId,
+      n.automation ?? null, n.dry ?? false, n.result ? JSON.stringify(n.result, (_k, v: unknown) => (typeof v === 'string' ? noNul(v) : v)) : null,
     ],
   );
   const id = rows[0]?.id;
@@ -104,9 +125,25 @@ export async function insertRun(db: Queryable, n: NewRun): Promise<RadarRun> {
   return toRun(saved.rows[0] as RunRow);
 }
 
+/** A card-building run's result, once its cards exist. */
+export async function setRunResult(db: Queryable, id: string, result: RunResult): Promise<void> {
+  await db.query('UPDATE radar_runs SET result = $2::jsonb WHERE id = $1', [id, JSON.stringify(result)]);
+}
+
+export async function findRun(db: Queryable, id: string): Promise<RadarRun | null> {
+  const { rows } = await db.query<RunRow>(`${SELECT(true)} WHERE r.id = $1`, [id]);
+  return rows[0] ? toRun(rows[0]) : null;
+}
+
 /** Newest first, without prompts. */
 export async function recentRuns(db: Queryable, limit = 60): Promise<RadarRun[]> {
   const { rows } = await db.query<RunRow>(`${SELECT(false)} ORDER BY r.id DESC LIMIT $1`, [limit]);
+  return rows.map(toRun);
+}
+
+/** One automation's runs, newest first, without prompts. */
+export async function recentRunsFor(db: Queryable, automation: string, limit = 5): Promise<RadarRun[]> {
+  const { rows } = await db.query<RunRow>(`${SELECT(false)} WHERE r.automation = $1 ORDER BY r.id DESC LIMIT $2`, [automation, limit]);
   return rows.map(toRun);
 }
 
