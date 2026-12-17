@@ -6,6 +6,8 @@ import { IdeaIdParam, RunBody } from './boardSchemas.js';
 import { checkJob, JOBS, SCAN_AGENT, taskFor, type IdeaJob } from './ideaRules.js';
 import { findIdea, listEvents, listIdeas, type RadarIdea } from './ideasRepo.js';
 import { ideaJobPrompt, scanPrompt, withMemory } from './jobs.js';
+import { contextFor } from './contextRepo.js';
+import { withContext, type RunContext } from './contextRules.js';
 import { lookUpMemory } from './memoryLookup.js';
 import { cleanField, MEMORY_MAX_PLAIN, MEMORY_MAX_TITLE } from './memoryRules.js';
 import type { OpenWebUIClient } from './openWebUI.js';
@@ -90,17 +92,20 @@ export function registerRunRoutes(app: FastifyInstance, deps: RunDeps): void {
     const started = now();
     try {
       const memory = template ? await memoryFor(projectMemory, template, idea) : undefined;
-      let result: { status: 'ok' | 'error'; reply?: string; error?: string; prompt?: string };
+      let result: { status: 'ok' | 'error'; reply?: string; error?: string; prompt?: string; context?: RunContext };
       if (!agent || !chat) {
         result = memory?.used ? { status: 'ok' } : { status: 'error', error: memory && !memory.used ? memory.reason : 'Project memory did not answer.' };
       } else {
         const events = job === 'lesson' ? [...(await listEvents(db, id))].reverse() : [];
         const base = ideaJobPrompt(idea, job as Exclude<IdeaJob, 'memory'>, events);
-        const prompt = memory?.used ? withMemory(base, memory.text) : base;
+        const ctx = await contextFor(db, `${idea.title} ${idea.plain}`);
+        const withCtx = ctx.text ? withContext(base, ctx.text) : base;
+        const prompt = memory?.used ? withMemory(withCtx, memory.text) : withCtx;
+        const context = ctx.text ? { context: { sources: ctx.sources, chars: ctx.chars } } : {};
         try {
-          result = { status: 'ok', reply: await chat.chat(agent, prompt), prompt };
+          result = { status: 'ok', reply: await chat.chat(agent, prompt), prompt, ...context };
         } catch (e) {
-          result = { status: 'error', error: reasonOf(e), prompt };
+          result = { status: 'error', error: reasonOf(e), prompt, ...context };
         }
       }
       const run = await insertRun(db, {
@@ -131,13 +136,16 @@ export function registerRunRoutes(app: FastifyInstance, deps: RunDeps): void {
     try {
       const [signals, ideas] = await Promise.all([listSignals(db), listIdeas(db)]);
       const open = ideas.filter((i) => i.stage !== 'killed' && i.stage !== 'scaled');
-      const prompt = scanPrompt(signals, open);
-      if (!prompt) throw new HttpError(409, 'nothing_to_scan', 'There are no open outside signals to read. Add one first.');
-      let result: { status: 'ok' | 'error'; reply?: string; error?: string };
+      const base = scanPrompt(signals, open);
+      if (!base) throw new HttpError(409, 'nothing_to_scan', 'There are no open outside signals to read. Add one first.');
+      const ctx = await contextFor(db, signals.filter((s) => !s.missed).slice(0, 8).map((s) => `${s.headline} ${s.means}`).join(' '));
+      const prompt = ctx.text ? withContext(base, ctx.text) : base;
+      let result: { status: 'ok' | 'error'; reply?: string; error?: string; context?: RunContext } = { status: 'error' };
+      const context = ctx.text ? { context: { sources: ctx.sources, chars: ctx.chars } } : {};
       try {
-        result = { status: 'ok', reply: await chat.chat(SCAN_AGENT, prompt) };
+        result = { status: 'ok', reply: await chat.chat(SCAN_AGENT, prompt), ...context };
       } catch (e) {
-        result = { status: 'error', error: reasonOf(e) };
+        result = { status: 'error', error: reasonOf(e), ...context };
       }
       const run = await insertRun(db, { ideaId: null, job: 'scan', agent: SCAN_AGENT, ...result, prompt, durationMs: now() - started, userId: actorOf(req).id });
       await audit(req, { action: 'radar.run', outcome: run.status === 'ok' ? 'ok' : 'error', detail: { job: 'scan', agent: SCAN_AGENT, ...(run.error ? { reason: run.error } : {}) } });

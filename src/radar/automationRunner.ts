@@ -2,6 +2,8 @@ import type { Db } from '../db/db.js';
 import { HttpError } from '../http/envelope.js';
 import { findAutomation, markTested, MAX_REAL_RUNS_PER_DAY, MAX_TESTS_PER_DAY, runsToday } from './automationsRepo.js';
 import { CARD_BUILDER, freshSignals, INSIDE_QUESTION, INSIDE_TASK, insidePrompt, JOB_OF, outsidePrompt, parseCards, planCards, type AutomationId, type Known } from './cardBuilder.js';
+import { contextFor } from './contextRepo.js';
+import { withContext } from './contextRules.js';
 import { insertIdea, listIdeas, rejectedTitles, type Actor } from './ideasRepo.js';
 import { askEveryProject } from './memoryLookup.js';
 import type { OpenWebUIClient } from './openWebUI.js';
@@ -30,10 +32,12 @@ export interface RunOptions {
 }
 
 /** How a run ended, as saved with it. */
-type Outcome = Pick<NewRun, 'status'> & Partial<Pick<NewRun, 'reply' | 'error' | 'memory' | 'prompt' | 'result'>>;
+type Outcome = Pick<NewRun, 'status'> & Partial<Pick<NewRun, 'reply' | 'error' | 'memory' | 'prompt' | 'result' | 'context'>>;
 
 interface Inputs {
   prompt: string;
+  /** What the job is about, for finding business context. */
+  about: string;
   signals: RadarSignal[];
   projects: string[];
   memory?: RunMemory;
@@ -59,7 +63,7 @@ async function gather(d: RunnerDeps, id: AutomationId, known: Known, max: number
     const signals = freshSignals(await listSignals(d.db));
     const prompt = outsidePrompt(signals, known, max, dry);
     if (!prompt) throw new HttpError(409, 'nothing_to_do', 'No new outside signals: every saved signal already feeds a card. Add a signal first.');
-    return { prompt, signals, projects: [] };
+    return { prompt, about: signals.map((s) => `${s.headline} ${s.means}`).join(' '), signals, projects: [] };
   }
   const looked = await askEveryProject(d.projectMemory as ProjectMemoryClient, INSIDE_QUESTION, INSIDE_TASK);
   if (!looked.combined) {
@@ -67,7 +71,7 @@ async function gather(d: RunnerDeps, id: AutomationId, known: Known, max: number
     return { failed: `Project memory didn’t answer: ${reason}`, memory: { used: false, reason } };
   }
   const memory: RunMemory = { used: true, ...looked.combined, failed: looked.failed };
-  return { prompt: insidePrompt(looked.combined.text, known, max, dry), signals: [], projects: looked.combined.projects.map((p) => p.project), memory };
+  return { prompt: insidePrompt(looked.combined.text, known, max, dry), about: `business goals programmes learners employers ${looked.combined.text.slice(0, 600)}`, signals: [], projects: looked.combined.projects.map((p) => p.project), memory };
 }
 
 export async function runAutomation(d: RunnerDeps, id: AutomationId, opts: RunOptions): Promise<RadarRun> {
@@ -88,11 +92,17 @@ export async function runAutomation(d: RunnerDeps, id: AutomationId, opts: RunOp
 
   const inputs = await gather(d, id, known, max, opts.dry);
   if ('failed' in inputs) return save({ status: 'error', error: inputs.failed, memory: inputs.memory });
-  const withInputs = { prompt: inputs.prompt, ...(inputs.memory ? { memory: inputs.memory } : {}) };
+  const ctx = await contextFor(d.db, inputs.about);
+  const prompt = ctx.text ? withContext(inputs.prompt, ctx.text) : inputs.prompt;
+  const withInputs = {
+    prompt,
+    ...(inputs.memory ? { memory: inputs.memory } : {}),
+    ...(ctx.text ? { context: { sources: ctx.sources, chars: ctx.chars } } : {}),
+  };
 
   let reply: string;
   try {
-    reply = await (d.openWebUI as OpenWebUIClient).chat(CARD_BUILDER, inputs.prompt);
+    reply = await (d.openWebUI as OpenWebUIClient).chat(CARD_BUILDER, prompt);
   } catch (e) {
     return save({ status: 'error', error: reasonOf(e), ...withInputs });
   }

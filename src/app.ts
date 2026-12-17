@@ -13,6 +13,7 @@ import type { OpenWebUIClient } from './radar/openWebUI.js';
 import type { ProjectMemoryClient } from './radar/projectMemory.js';
 import { registerAutomationRoutes } from './radar/automationRoutes.js';
 import { registerBoardRoutes } from './radar/boardRoutes.js';
+import { registerContextRoutes } from './radar/contextRoutes.js';
 import { registerRadarRoutes } from './radar/routes.js';
 import { registerRunRoutes } from './radar/runRoutes.js';
 
@@ -100,6 +101,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   };
   registerRadarRoutes(app, radar);
   registerBoardRoutes(app, { db, guards });
+  registerContextRoutes(app, { db, guards });
   registerRunRoutes(app, radar);
   const automations = registerAutomationRoutes(app, { ...radar, ...(config.radarCronToken ? { cronToken: config.radarCronToken } : {}) });
   app.decorate('radarAutomations', automations);

@@ -49,7 +49,8 @@ export interface CombinedAnswer {
   projects: { project: string; verdict?: string; confidence?: Confidence; commit?: string; current?: boolean }[];
 }
 
-const EMAIL = /[\w.+-]+@[\w-]+(\.[\w-]+)+/g;
+/** Bounded parts: an unbounded pattern backtracks for ever on long text with no @ in it. */
+const EMAIL = /[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}/g;
 const PHONE = /(\+?91[\s-]?)?\(?\b[6-9]\d{4}\)?[\s-]?\d{5}\b|\b[6-9]\d{2}[\s-]\d{3}[\s-]\d{4}\b|\b\d{11,}\b/g;
 /** Aadhaar (12 digits, often in groups of 4) and PAN (ABCDE1234F). */
 const AADHAAR = /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g;

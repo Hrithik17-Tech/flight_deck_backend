@@ -53,6 +53,12 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `POST /api/radar/automations/:id/run` | super admin | Runs it for real: makes the cards as spotted, marked as built by the agent. At most 3 real runs a day per automation. |
 | `POST /api/radar/automations/:id/switch` | super admin | `{ on }`. Only a switched-on automation runs on the daily schedule. |
 | `POST /api/radar/automations/tick` | scheduler key | `Authorization: Bearer <RADAR_CRON_TOKEN>`. Answers 202 at once, then runs each switched-on automation that has not made a real run today. Called by `.github/workflows/radar-daily.yml` at 7:00 AM IST. |
+| `GET /api/radar/context` | super admin | Business context: every source (notes and files, without their text), counts per topic, upload limits. |
+| `POST /api/radar/context/notes` | super admin | `{ title, topic, text, pinned }`. Up to 300,000 characters of text. |
+| `POST /api/radar/context/files` | super admin | A form upload: `topic`, `pinned` and up to 8 `files` (10 MB each, 30 MB in all). PDF, Word, PowerPoint, Excel, CSV, text, Markdown, JSON, HTML. Returns `{ added, failed }`, each failure with a plain reason. |
+| `GET /api/radar/context/:id` | super admin | One source and the text agents read from it. |
+| `POST /api/radar/context/:id/update` / `delete` | super admin | `{ title?, topic?, pinned?, version }` / `{ version }`. |
+| `GET /api/radar/context/preview?q=` | super admin | The business context an agent would get for a card about `q`. |
 | `POST /api/radar/signals` | super admin | Adds a public news item `{ watch (M1–M9), tone, headline, means, sourceName, sourceUrl (https), publishedOn, ideaId? }`. The link is stored and shown, never fetched by the server. |
 | `POST /api/radar/scan` | super admin | The Market Scout reads the 8 newest open signals and the open cards. Returns the saved `run`. |
 | `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
@@ -115,6 +121,17 @@ automation at a time; a scheduled run only for a switched-on automation that has
 tick route each morning instead. To turn it on: make a key (`openssl rand -hex 32`), set it as
 `RADAR_CRON_TOKEN` in Render's dashboard and as a repository secret with the same name on GitHub. Run the
 workflow once by hand (Actions → Radar daily automations → Run workflow) to check it.
+
+**Business context** (the agents' ontology; migration `006_radar_context.sql`, `src/radar/context*.ts`,
+`src/radar/fileText.ts`). Subject experts write notes or upload files under nine topics (what TLE is,
+programmes, learners/employers/partners, how work runs, goals, numbers, rules, words, other). Only the text is
+kept: files are read on the server (PDF with `unpdf`, Office files unzipped with `fflate`, size-checked first
+against zip bombs; old `.doc/.ppt/.xls` and images are refused with a reason), emails, phone numbers, Aadhaar
+and PAN are removed, and the text is cut into ~1,200-character chunks indexed with Postgres full-text search.
+Every agent job (card jobs, the Market Scout scan, both card-building automations) gets a `<context>` block
+of up to 3,500 characters: the opening of up to three **pinned** sources, then the chunks that best match the
+job's words. The run keeps which sources it used (`radar_runs.context`). The agents' shared rules treat
+`<context>` as data, like `<inputs>` and `<memory>`.
 
 How one run goes (`src/radar/runRoutes.ts`): the page names a card and a job → the server reads the
 card and checks the job fits its stage → for Fit & Size, Proposal and "check project memory", it asks

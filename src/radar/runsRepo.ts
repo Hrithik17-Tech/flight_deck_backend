@@ -1,6 +1,7 @@
 import type { Queryable } from '../db/db.js';
 import type { RunJob } from './ideaRules.js';
 import { iso } from './ideasRepo.js';
+import type { RunContext } from './contextRules.js';
 import type { CombinedAnswer } from './memoryRules.js';
 
 /** Every agent job and project memory lookup the Radar made, with what came back. */
@@ -37,6 +38,8 @@ export interface RadarRun {
   automation?: string;
   dry?: boolean;
   result?: RunResult;
+  /** The business context the agent was given. */
+  context?: RunContext;
   at: string;
 }
 
@@ -56,6 +59,7 @@ export interface NewRun {
   automation?: string;
   dry?: boolean;
   result?: RunResult;
+  context?: RunContext;
 }
 
 interface RunRow {
@@ -74,6 +78,7 @@ interface RunRow {
   automation: string | null;
   dry: boolean;
   result: RunResult | null;
+  context: RunContext | null;
   created_at: Date | string;
 }
 
@@ -102,22 +107,24 @@ function toRun(r: RunRow): RadarRun {
     ...(r.automation ? { automation: r.automation } : {}),
     ...(r.dry ? { dry: true } : {}),
     ...(r.result ? { result: r.result } : {}),
+    ...(r.context ? { context: r.context } : {}),
     at: iso(r.created_at),
   };
 }
 
 const SELECT = (withPrompt: boolean) => `SELECT r.id, r.idea_id, r.job, r.agent, r.status, r.reply, r.error, r.memory,${withPrompt ? ' r.prompt,' : ''}
-  r.task, r.duration_ms, u.username, r.automation, r.dry, r.result, r.created_at
+  r.task, r.duration_ms, u.username, r.automation, r.dry, r.result, r.context, r.created_at
   FROM radar_runs r LEFT JOIN users u ON u.id = r.created_by`;
 
 export async function insertRun(db: Queryable, n: NewRun): Promise<RadarRun> {
   const { rows } = await db.query<{ id: string | number }>(
-    `INSERT INTO radar_runs (idea_id, job, agent, status, reply, error, memory, prompt, task, duration_ms, created_by, automation, dry, result)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14::jsonb) RETURNING id`,
+    `INSERT INTO radar_runs (idea_id, job, agent, status, reply, error, memory, prompt, task, duration_ms, created_by, automation, dry, result, context)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb) RETURNING id`,
     [
       n.ideaId, n.job, n.agent, n.status, capTo(n.reply, MAX_REPLY_STORED), capTo(n.error, MAX_ERROR_STORED),
       n.memory ? JSON.stringify(n.memory, (_k, v: unknown) => (typeof v === 'string' ? noNul(v) : v)) : null, n.prompt === undefined ? null : noNul(n.prompt), n.task ?? null, Math.max(0, Math.round(n.durationMs)), n.userId,
       n.automation ?? null, n.dry ?? false, n.result ? JSON.stringify(n.result, (_k, v: unknown) => (typeof v === 'string' ? noNul(v) : v)) : null,
+      n.context ? JSON.stringify(n.context) : null,
     ],
   );
   const id = rows[0]?.id;
