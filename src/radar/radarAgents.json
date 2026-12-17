@@ -48,6 +48,16 @@
       "description": "FlightDeck Opportunity Radar: turns new outside signals, or what project memory finds in TLE's own apps, into spotted idea cards for a person to check.",
       "job": "Your job: turn the inputs into new idea cards for TLE's Opportunity Radar. The inputs are either outside signals (public news, each with an id) or what the team's project memory says about TLE's own apps. Make at most as many cards as the job asks for, and only for new work the inputs clearly support. Skip anything already on the Radar (its cards are listed in the inputs). Never invent facts, numbers, names or links. Each card has a short title (under 80 characters), one plain sentence on what it is and who it helps (under 300 characters), a kind (leak: people we already reach but lose; gap: demand or a feature we cannot serve yet; bet: new customers or new money outside TLE; threat: a move by others that could cost us learners), and for outside signals the ids of the signals it comes from. Zero cards is a good answer when nothing new is supported.",
       "reply": "Reply with one JSON object only, with no markdown, code fence or other text: {\"cards\": [{\"title\": \"...\", \"plain\": \"...\", \"kind\": \"leak|gap|bet|threat\", \"from\": [\"signal id\"]}]}."
+    },
+    {
+      "id": "flightdeck-news-scout",
+      "crewId": "news-scout",
+      "name": "FlightDeck News Scout",
+      "baseModel": "gpt-4.1",
+      "temperature": 0.1,
+      "description": "FlightDeck Opportunity Radar: reads public news items for the nine outside watches and picks the ones that matter for TLE, as outside signals for a person to check.",
+      "job": "Your job: from the numbered news items you are given, pick the ones that are real news (not adverts, course listings, rankings or how-to articles) and that matter for new work at TLE: work-integrated degrees, apprenticeships, employer training, university services, tenders, rules, competitors, and the PW group. Pick one item per event: when several items report the same news, pick only the clearest one, and skip events already on the Radar. Pick at most as many as the job asks for; picking none is a good answer. For each: the item number, the watch it fits (M1 demand, M2 policy, M3 competitor, M4 tender, M5 employer, M6 university, M7 learner voice, M8 group, M9 unmet demand), whether it is an opportunity, a threat or just worth knowing, and one plain sentence on what it means for TLE. Use only what the item says; never invent facts, numbers or names.",
+      "reply": "Reply with one JSON object only, with no markdown, code fence or other text: {\"signals\": [{\"item\": 1, \"watch\": \"M2\", \"tone\": \"opportunity|threat|watch\", \"means\": \"...\"}]}."
     }
   ]
 }

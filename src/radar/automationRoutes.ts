@@ -11,6 +11,7 @@ import { AUTOMATION_IDS, type AutomationId } from './cardBuilder.js';
 import type { OpenWebUIClient } from './openWebUI.js';
 import type { ProjectMemoryClient } from './projectMemory.js';
 import { actorOf, auditFor, parseOr400, reasonOf } from './routeHelpers.js';
+import type { Fetch } from './upstream.js';
 
 /**
  * The live Radar's automations: the Card Builder makes cards from new outside signals or from what
@@ -26,6 +27,7 @@ export interface AutomationDeps {
   projectMemory?: ProjectMemoryClient;
   cronToken?: string;
   now?: () => number;
+  fetchNews?: Fetch;
 }
 
 export interface AutomationControl {
@@ -56,7 +58,13 @@ function cronAllowed(req: FastifyRequest, token: string): boolean {
 export function registerAutomationRoutes(app: FastifyInstance, deps: AutomationDeps): AutomationControl {
   const { db, guards, cronToken } = deps;
   const now = deps.now ?? Date.now;
-  const runner = { db, now, ...(deps.openWebUI ? { openWebUI: deps.openWebUI } : {}), ...(deps.projectMemory ? { projectMemory: deps.projectMemory } : {}) };
+  const runner = {
+    db,
+    now,
+    ...(deps.openWebUI ? { openWebUI: deps.openWebUI } : {}),
+    ...(deps.projectMemory ? { projectMemory: deps.projectMemory } : {}),
+    ...(deps.fetchNews ? { fetchNews: deps.fetchNews } : {}),
+  };
   const audit = auditFor(db);
   const admin = { preHandler: guards.requireSuperAdmin };
   const asks = { preHandler: guards.requireSuperAdmin, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } };

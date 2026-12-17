@@ -13,6 +13,8 @@ export const MAX_ERROR_STORED = 500;
 export interface RunResult {
   cards: { id?: string; title: string; kind: string }[];
   skipped: { title: string; reason: string }[];
+  /** For the news automation: the outside signals it found (or, in a test, would save). */
+  signals?: { id?: string; headline: string; watch: string; tone: string }[];
   note?: string;
 }
 

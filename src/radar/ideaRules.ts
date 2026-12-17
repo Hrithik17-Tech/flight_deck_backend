@@ -22,7 +22,7 @@ export type Risk = (typeof RISKS)[number];
 export type SignalTone = (typeof SIGNAL_TONES)[number];
 /** Jobs on one card. A market scan ('scan') reads signals instead; build_* are the card-building automations. */
 export type IdeaJob = (typeof RUN_JOBS)[number];
-export type RunJob = IdeaJob | 'scan' | 'build_outside' | 'build_inside';
+export type RunJob = IdeaJob | 'scan' | 'build_outside' | 'build_inside' | 'find_signals';
 
 export const STAGE_NEXT: Readonly<Record<Stage, readonly Stage[]>> = {
   spotted: ['scored'],

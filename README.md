@@ -101,6 +101,16 @@ made-up sample scores and 12 outside signals; `004_radar_clear_starter.sql` remo
 remain. The sample data lives on in the app's "Understand this module" walkthrough, and the tests load
 003's SQL as their fixture.
 
+**Finding signals in the news** (`news_signals`; `src/radar/newsFeeds.ts`, `newsScout.ts`, `newsRunner.ts`,
+migration `007_radar_news.sql`). Flight Control reads Google News RSS (Bing News RSS if Google does not answer)
+for one fixed query per outside watch (M1–M9), keeps stories from the last 21 days, drops ones already saved or
+already weighed (`radar_news_seen`), and shows up to 30 to a sixth agent, the **News Scout**
+(`flightdeck-news-scout`, JSON only). It picks at most 5 that matter for TLE, one per event, with the watch,
+opportunity/threat/worth knowing, and what it means. Headline, link, source and date always come from the feed.
+Picks are saved as outside signals with `origin = 'agent'`. Only those fixed feed addresses are ever fetched;
+items' own links are stored, never fetched. On the daily schedule it runs first, so `outside_cards` has fresh
+signals to turn into cards.
+
 **Card-building automations** (`src/radar/automationRunner.ts`, migration `005_radar_automations.sql`).
 A fifth agent, **Card Builder** (`flightdeck-card-builder`, gpt-4.1), answers in JSON only:
 
@@ -248,7 +258,7 @@ address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Che
 
 | Command | What it does |
 |---|---|
-| `npm run agents:sync` / `agents:check` | Creates or updates the five Radar agents in Open WebUI from `src/radar/radarAgents.json` and checks that each one answers. The FlightDeck app keeps a copy of this file for its labels, so change both together. |
+| `npm run agents:sync` / `agents:check` | Creates or updates the six Radar agents in Open WebUI from `src/radar/radarAgents.json` and checks that each one answers. The FlightDeck app keeps a copy of this file for its labels, so change both together. |
 | `npm run user:password -- <username>` | Gives one account a new random password, signs it out everywhere, and updates `credentials.local.json`. Use it when someone forgets a password they changed themselves; the file does not know passwords people picked in the app. |
 | `npm run db:migrate` | Applies new SQL files in `migrations/`. The server also does this when it starts. |
 

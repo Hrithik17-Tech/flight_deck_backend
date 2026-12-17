@@ -10,7 +10,9 @@ import type { OpenWebUIClient } from './openWebUI.js';
 import type { ProjectMemoryClient } from './projectMemory.js';
 import { reasonOf } from './routeHelpers.js';
 import { insertRun, setRunResult, type NewRun, type RadarRun, type RunMemory, type RunResult } from './runsRepo.js';
+import { runNews } from './newsRunner.js';
 import { linkSignals, listSignals, markBuiltFrom, type RadarSignal } from './signalsRepo.js';
+import type { Fetch } from './upstream.js';
 
 /**
  * One run of a card-building automation: gather the inputs (fresh outside signals, or what project
@@ -23,6 +25,8 @@ export interface RunnerDeps {
   openWebUI?: OpenWebUIClient;
   projectMemory?: ProjectMemoryClient;
   now: () => number;
+  /** How public news feeds are fetched (tests stand in for the feeds). */
+  fetchNews?: Fetch;
 }
 
 export interface RunOptions {
@@ -76,6 +80,9 @@ async function gather(d: RunnerDeps, id: AutomationId, known: Known, max: number
 
 export async function runAutomation(d: RunnerDeps, id: AutomationId, opts: RunOptions): Promise<RadarRun> {
   const max = await checkAllowed(d, id, opts);
+  if (id === 'news_signals') {
+    return runNews({ db: d.db, openWebUI: d.openWebUI as OpenWebUIClient, now: d.now, ...(d.fetchNews ? { fetchNews: d.fetchNews } : {}) }, opts, max, () => markTested(d.db, id, opts.actor));
+  }
   const started = d.now();
   const [ideas, rejected] = await Promise.all([listIdeas(d.db), rejectedTitles(d.db)]);
   const known: Known = { titles: ideas.map((i) => i.title), rejected };

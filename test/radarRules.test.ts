@@ -41,6 +41,7 @@ const signal = (over: Partial<RadarSignal> = {}): RadarSignal => ({
   publishedAt: '2026-12-01T00:00:00.000Z',
   missed: false,
   builtFrom: false,
+  origin: 'person',
   ...over,
 });
 

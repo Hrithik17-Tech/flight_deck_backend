@@ -13,7 +13,8 @@ import type { RadarSignal } from './signalsRepo.js';
  * (outside) must name a signal it comes from. Cards start spotted: a person still scores and picks. Pure.
  */
 
-export const AUTOMATION_IDS = ['outside_cards', 'inside_cards'] as const;
+/** In the order the daily schedule runs them: news first, so outside_cards has fresh signals to read. */
+export const AUTOMATION_IDS = ['news_signals', 'outside_cards', 'inside_cards'] as const;
 export type AutomationId = (typeof AUTOMATION_IDS)[number];
 export const CARD_BUILDER = 'flightdeck-card-builder';
 export const MAX_SIGNALS_PER_RUN = 8;
@@ -24,7 +25,11 @@ export const INSIDE_TASK = 'RADAR-inside-scan';
 export const INSIDE_QUESTION =
   'Look for new work TLE could build next in this project: features that are half-built, things users would expect but cannot do, slow manual steps, or data that is collected but never used. At most 5 short bullets, each naming the screen, API or table it is about.';
 
-export const JOB_OF: Readonly<Record<AutomationId, 'build_outside' | 'build_inside'>> = { outside_cards: 'build_outside', inside_cards: 'build_inside' };
+export const JOB_OF: Readonly<Record<AutomationId, 'build_outside' | 'build_inside' | 'find_signals'>> = {
+  outside_cards: 'build_outside',
+  inside_cards: 'build_inside',
+  news_signals: 'find_signals',
+};
 
 const MAX_LINE = 400;
 const clip = (s: string): string => {

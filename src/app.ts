@@ -16,12 +16,15 @@ import { registerBoardRoutes } from './radar/boardRoutes.js';
 import { registerContextRoutes } from './radar/contextRoutes.js';
 import { registerRadarRoutes } from './radar/routes.js';
 import { registerRunRoutes } from './radar/runRoutes.js';
+import type { Fetch } from './radar/upstream.js';
 
 export interface AppDeps {
   config: Config;
   db: Db;
   openWebUI?: OpenWebUIClient;
   projectMemory?: ProjectMemoryClient;
+  /** How the news automation fetches public feeds; tests stand in for them. */
+  fetchNews?: Fetch;
   /** Fastify logger settings; false in tests. */
   logger?: FastifyServerOptions['logger'];
   now?: () => number;
@@ -103,7 +106,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerBoardRoutes(app, { db, guards });
   registerContextRoutes(app, { db, guards });
   registerRunRoutes(app, radar);
-  const automations = registerAutomationRoutes(app, { ...radar, ...(config.radarCronToken ? { cronToken: config.radarCronToken } : {}) });
+  const automations = registerAutomationRoutes(app, {
+    ...radar,
+    ...(config.radarCronToken ? { cronToken: config.radarCronToken } : {}),
+    ...(deps.fetchNews ? { fetchNews: deps.fetchNews } : {}),
+  });
   app.decorate('radarAutomations', automations);
 
   return app;

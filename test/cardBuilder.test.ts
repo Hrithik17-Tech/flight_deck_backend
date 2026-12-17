@@ -5,7 +5,7 @@ import type { RadarSignal } from '../src/radar/signalsRepo.js';
 
 const signal = (over: Partial<RadarSignal> = {}): RadarSignal => ({
   id: 'sig-1', watch: 'M4', tone: 'opportunity', headline: 'State skill tender', means: 'A bid we could make.', sourceName: 'GeM',
-  sourceUrl: 'https://gem.gov.in/t', onLabel: '15 Dec 2026', publishedAt: '2026-12-14T18:30:00.000Z', missed: false, builtFrom: false, ...over,
+  sourceUrl: 'https://gem.gov.in/t', onLabel: '15 Dec 2026', publishedAt: '2026-12-14T18:30:00.000Z', missed: false, builtFrom: false, origin: 'person', ...over,
 });
 
 describe('the Card Builder’s inputs', () => {

@@ -71,7 +71,7 @@ describe('the live Radar’s card-building automations', () => {
     }
     const r = await call<Listed>(app, 'GET', '/api/radar/automations', { token: boss });
     expect(r.body.data?.schedule).toEqual({ configured: true, when: 'once a day at 7:00 AM IST' });
-    expect(r.body.data?.automations.map((a) => [a.id, a.enabled, a.testedAt ?? null, a.realRunsToday])).toEqual([['outside_cards', false, null, 0], ['inside_cards', false, null, 0]]);
+    expect(r.body.data?.automations.map((a) => [a.id, a.enabled, a.testedAt ?? null, a.realRunsToday])).toEqual([['news_signals', false, null, 0], ['outside_cards', false, null, 0], ['inside_cards', false, null, 0]]);
     expect((await call(app, 'POST', '/api/radar/automations/nope/test', { token: boss, body: {} })).status).toBe(400);
   });
 
