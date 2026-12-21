@@ -3,6 +3,7 @@ import { ConfigError, loadConfig, loadDotEnv } from './config.js';
 import { createPgDb } from './db/db.js';
 import { migrate } from './db/migrate.js';
 import { createOpenWebUIClient } from './radar/openWebUI.js';
+import { createPoaAgent } from './poa/poaAgent.js';
 import { createProjectMemoryClient } from './radar/projectMemory.js';
 import { countUsers } from './users/usersRepo.js';
 
@@ -21,12 +22,13 @@ async function main(): Promise<void> {
   app = await buildApp({
     config,
     db,
-    ...(config.openWebUI ? { openWebUI: createOpenWebUIClient(config.openWebUI) } : {}),
+    ...(config.openWebUI ? { openWebUI: createOpenWebUIClient(config.openWebUI), poa: createPoaAgent(config.openWebUI, config.poaAgent) } : {}),
     ...(config.projectMemory ? { projectMemory: createProjectMemoryClient(config.projectMemory) } : {}),
   });
   app.log.info({ applied: result.applied, alreadyApplied: result.alreadyApplied }, 'database migrated');
   if ((await countUsers(db)) === 0) app.log.warn('No accounts yet. Run `npm run db:seed` against this database (see README).');
   if (!config.openWebUI) app.log.warn('Open WebUI is not set up: the Radar agents will say they are not connected.');
+  if (!config.openWebUI) app.log.warn('Open WebUI is not set up: requests to POA cannot be raised from FlightDeck.');
   if (!config.projectMemory) app.log.warn('Project memory is not set up: Radar agents will work from their cards alone.');
   if (config.env === 'production' && config.corsOrigins.length === 0) app.log.warn('CORS_ORIGINS is empty: browsers on another address cannot call this API.');
 

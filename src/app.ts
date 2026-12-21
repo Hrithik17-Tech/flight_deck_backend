@@ -10,6 +10,8 @@ import type { Db } from './db/db.js';
 import { clientIpOf } from './http/clientIp.js';
 import { fail, HttpError, ok } from './http/envelope.js';
 import type { OpenWebUIClient } from './radar/openWebUI.js';
+import type { PoaAgent } from './poa/poaAgent.js';
+import { registerPoaRoutes } from './poa/poaRoutes.js';
 import type { ProjectMemoryClient } from './radar/projectMemory.js';
 import { registerAutomationRoutes } from './radar/automationRoutes.js';
 import { registerBoardRoutes } from './radar/boardRoutes.js';
@@ -23,6 +25,8 @@ export interface AppDeps {
   db: Db;
   openWebUI?: OpenWebUIClient;
   projectMemory?: ProjectMemoryClient;
+  /** POA's agent in Open WebUI, for requests raised from FlightDeck. */
+  poa?: PoaAgent;
   /** How the news automation fetches public feeds; tests stand in for them. */
   fetchNews?: Fetch;
   /** Fastify logger settings; false in tests. */
@@ -112,6 +116,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     ...(deps.fetchNews ? { fetchNews: deps.fetchNews } : {}),
   });
   app.decorate('radarAutomations', automations);
+  registerPoaRoutes(app, { db, guards, ...(deps.poa ? { poa: deps.poa } : {}), ...(deps.now ? { now: deps.now } : {}) });
 
   return app;
 }
