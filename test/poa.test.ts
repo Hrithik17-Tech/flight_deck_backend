@@ -231,6 +231,25 @@ describe('requests to POA from FlightDeck', () => {
     expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.vikram!, body: { questionId: 'ASK-8', choices: ['approve'] } })).status).toBe(200);
   });
 
+  it('shows the Architecture agent’s questions as one round, for developers and tech leads, never its own page', async () => {
+    await raise('asha');
+    const ctx = (ref: string, order: number) => ({ round: 'r-1', question_ref: ref, readback: false, header: ref === 'B1' ? 'Style' : 'Data',
+      text: `Question ${ref}?`, round_title: '', agent_message: order === 1 ? 'I read the brief.' : '', multi: false, order, ui: 'https://arch.test/x' });
+    poa.team = [
+      { id: 'ASK-2', kind: 'arch_question', question: 'Architecture question 1 of 2 [B1]', multi: false, allow_text: true, answered: null,
+        options: [{ id: '1', label: 'Modular monolith (Recommended)', detail: 'one deployable', suggested: true }], context: ctx('B1', 1) },
+      { id: 'ASK-3', kind: 'arch_question', question: 'Architecture question 2 of 2 [D1]', multi: false, allow_text: true, answered: null,
+        options: [{ id: '1', label: 'Existing Postgres', detail: '', suggested: false }], context: ctx('D1', 2) }];
+    const v = await call<{ view: { questions: { id: string; canAnswer: boolean; context: Record<string, unknown> }[] } }>(
+      app, 'GET', '/api/poa/requests/RUN-TEST01?fresh=1', { token: token.kabir! });
+    const qs = v.body.data?.view.questions ?? [];
+    expect(qs.map((q) => [q.id, q.canAnswer, q.context.questionRef, q.context.round])).toEqual([['ASK-2', true, 'B1', 'r-1'], ['ASK-3', true, 'D1', 'r-1']]);
+    expect(qs[0]?.context).toMatchObject({ header: 'Style', text: 'Question B1?', agentMessage: 'I read the brief.', readback: false });
+    expect(JSON.stringify(qs)).not.toContain('arch.test');                                        // answered here, not on the agent's page
+    expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.asha!, body: { questionId: 'ASK-2', choices: ['1'] } })).status).toBe(403);
+    expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.kabir!, body: { questionId: 'ASK-2', choices: ['1'] } })).status).toBe(200);
+  });
+
   it('passes POA’s refusal on in its words, and lets one change through at a time', async () => {
     await raise('asha');
     poa.refuseNext = new PoaRefused(422, 'POA answered 422: unknown option R-009');

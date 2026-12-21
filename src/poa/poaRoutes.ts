@@ -88,6 +88,16 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : v === null || v
 const OVER = new Set(['COMPLETED', 'DELIVERED', 'DEPLOYED', 'CANCELLED']);
 
 /** POA's overview (from the tool), in FlightDeck's words, with what this person may do. */
+
+/** The round details of an Architecture agent question, and nothing else POA might add. */
+function roundOf(c: Record<string, unknown>): Record<string, unknown> {
+  return {
+    round: str(c.round), questionRef: str(c.question_ref), readback: c.readback === true, header: str(c.header),
+    text: str(c.text), roundTitle: str(c.round_title), agentMessage: str(c.agent_message), multi: c.multi === true,
+    order: typeof c.order === 'number' ? c.order : 0,
+  };
+}
+
 export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetchedAt: string): PoaView {
   const o = obj(raw);
   const pipeline = obj(o.pipeline);
@@ -101,7 +111,8 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     options: arr(q.options).map(obj).map((x) => ({ id: str(x.id), label: str(x.label) || str(x.id), detail: str(x.detail), suggested: x.suggested === true })),
     multi: q.multi === true,
     allowText: q.allow_text === true,
-    context: {},
+    // an Architecture agent question carries its round, so the page shows the round together, as the agent asked it
+    context: str(q.kind) === 'arch_question' ? roundOf(obj(q.context)) : {},
     who: ruleFor(str(q.kind)).who,
     canAnswer: decide(str(q.kind)),
   }));
