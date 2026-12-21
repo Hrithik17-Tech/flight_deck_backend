@@ -20,6 +20,12 @@ export interface ProjectMemoryConfig {
   projects: readonly string[];
 }
 
+/** The team's Architecture Agent (a separate app on Vercel), reached with FlightDeck's own client key. */
+export interface ArchAgentConfig {
+  base: string;
+  key: string;
+}
+
 export interface Config {
   env: 'development' | 'test' | 'production';
   port: number;
@@ -47,6 +53,7 @@ export interface Config {
   radarCronToken?: string;
   /** POA's agent and its tool in Open WebUI (requests from FlightDeck go through them). Used when openWebUI is set. */
   poaAgent: { model: string; toolId: string };
+  architectureAgent?: ArchAgentConfig;
 }
 
 export class ConfigError extends Error {
@@ -83,6 +90,8 @@ const EnvSchema = z.object({
   PROJECT_MEMORY_PROJECTS: z.string().trim().default('alumni'),
   POA_OPENWEBUI_MODEL: z.string().trim().regex(/^[A-Za-z0-9._:-]{1,80}$/, 'POA_OPENWEBUI_MODEL must be an Open WebUI model id, eg delulu-poa').default('delulu-poa'),
   POA_OPENWEBUI_TOOL: z.string().trim().regex(/^[A-Za-z0-9_]{1,80}$/, 'POA_OPENWEBUI_TOOL must be an Open WebUI tool id, eg delulu_poa').default('delulu_poa'),
+  ARCH_AGENT_URL: optionalText,
+  ARCH_AGENT_KEY: optionalText,
   RADAR_CRON_TOKEN: z.string().trim().refine((v) => v === '' || v.length >= 32, 'RADAR_CRON_TOKEN must be at least 32 characters (eg openssl rand -hex 32).').default(''),
 });
 
@@ -120,6 +129,15 @@ function openWebUIOf(e: Env): OpenWebUIConfig | undefined {
   return { base: e.OPENWEBUI_BASE_URL.replace(/\/+$/, ''), key: e.OPENWEBUI_API_KEY };
 }
 
+function archAgentOf(e: Env): ArchAgentConfig | undefined {
+  if (!e.ARCH_AGENT_URL && !e.ARCH_AGENT_KEY) return undefined;
+  // http only for the agent running on this laptop (uvicorn on :8000), never in production.
+  const local = e.NODE_ENV !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(e.ARCH_AGENT_URL);
+  if (!isHttps(e.ARCH_AGENT_URL) && !local) throw new ConfigError('ARCH_AGENT_URL must be an https:// address, eg https://architecture-agent.vercel.app.');
+  if (!e.ARCH_AGENT_KEY) throw new ConfigError('ARCH_AGENT_KEY is missing while ARCH_AGENT_URL is set.');
+  return { base: e.ARCH_AGENT_URL.replace(/\/+$/, ''), key: e.ARCH_AGENT_KEY };
+}
+
 function projectMemoryOf(e: Env): ProjectMemoryConfig | undefined {
   if (!e.PROJECT_MEMORY_URL && !e.PROJECT_MEMORY_KEY) return undefined;
   if (!isHttps(e.PROJECT_MEMORY_URL)) throw new ConfigError('PROJECT_MEMORY_URL must be an https:// address.');
@@ -145,6 +163,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const e = parsed.data;
   const openWebUI = openWebUIOf(e);
   const projectMemory = projectMemoryOf(e);
+  const architectureAgent = archAgentOf(e);
   return {
     env: e.NODE_ENV,
     port: e.PORT,
@@ -165,6 +184,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     ...(projectMemory ? { projectMemory } : {}),
     ...(e.RADAR_CRON_TOKEN ? { radarCronToken: e.RADAR_CRON_TOKEN } : {}),
     poaAgent: { model: e.POA_OPENWEBUI_MODEL, toolId: e.POA_OPENWEBUI_TOOL },
+    ...(architectureAgent ? { architectureAgent } : {}),
   };
 }
 
