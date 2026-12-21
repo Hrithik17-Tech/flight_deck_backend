@@ -3,6 +3,8 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { registerAdminRoutes } from './admin/routes.js';
+import type { ArchAgentClient } from './architecture/archAgentClient.js';
+import { registerArchitectureRoutes } from './architecture/routes.js';
 import { makeGuards } from './auth/guard.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import type { Config } from './config.js';
@@ -23,6 +25,8 @@ export interface AppDeps {
   db: Db;
   openWebUI?: OpenWebUIClient;
   projectMemory?: ProjectMemoryClient;
+  /** The team's Architecture Agent; unset, its routes say it is not connected. */
+  archAgent?: ArchAgentClient;
   /** How the news automation fetches public feeds; tests stand in for them. */
   fetchNews?: Fetch;
   /** Fastify logger settings; false in tests. */
@@ -112,6 +116,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     ...(deps.fetchNews ? { fetchNews: deps.fetchNews } : {}),
   });
   app.decorate('radarAutomations', automations);
+  const architecture = registerArchitectureRoutes(app, { db, guards, ...(deps.archAgent ? { archAgent: deps.archAgent } : {}) });
+  app.decorate('architectureTurns', architecture);
 
   return app;
 }

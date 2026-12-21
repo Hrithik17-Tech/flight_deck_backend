@@ -61,6 +61,13 @@ To make a signed-in call, send `Authorization: Bearer <token>` with the token fr
 | `GET /api/radar/context/preview?q=` | super admin | The business context an agent would get for a card about `q`. |
 | `POST /api/radar/signals` | super admin | Adds a public news item `{ watch (M1–M9), tone, headline, means, sourceName, sourceUrl (https), publishedOn, ideaId? }`. The link is stored and shown, never fetched by the server. |
 | `POST /api/radar/scan` | super admin | The Market Scout reads the 8 newest open signals and the open cards. Returns the saved `run`. |
+| `GET /api/architecture/runs` | developer, tech lead, Head of Tech, pipeline owner, super admin | Every design run, newest first: `{ configured, runs, startsLeftToday, canDecide }`. |
+| `GET /api/architecture/runs/:id` | same | One run: `{ run, session, can }`. `session` is the agent's run, checked and trimmed: its messages, the open question round, the document and the tech lead's decision. `can` says what this person may do now (`answer`, `revise`, `retry`, `decide`, with `decideWhy` when not). |
+| `POST /api/architecture/runs` | same | `{ title, requestRef? (eg TDRF-1065), build, existing?[{ name, description }], constraints?[] }`. Answers 202 at once; the agent's first turn runs in the background. Personal details are removed first. At most 20 starts a day. |
+| `POST /api/architecture/runs/:id/answers` | same | `{ answers: [{ id, selected[], other? }] }`: every question in the open round, with options the agent offered or your own words. 202, then the agent's next turn runs in the background. |
+| `POST /api/architecture/runs/:id/revise` | same | `{ text }`: ask for changes to the document; the agent writes a new version. |
+| `POST /api/architecture/runs/:id/retry` | same | A run that stopped: resends a start that never came back (same key, so never a second run) or asks the agent to carry on. |
+| `POST /api/architecture/runs/:id/decision` | tech lead, Head of Tech, super admin | `{ decision: approved \| changes_requested \| rejected, comment? }`: the H2 tech sign-off on the current document. Never by the person who started the run. A comment is required unless approved; asked-for changes go straight to the agent. |
 | `GET /api/admin/users` | super admin | Lists every account. Hashes are never included. |
 | `GET /api/admin/audit?limit=50` | super admin | Shows recent sign-ins, password changes and Radar calls. |
 | `GET /api/admin/whoami` | super admin | Shows the address the API sees for you and the proxy headers, to check the visitor address comes through. |
@@ -149,6 +156,30 @@ every project in `PROJECT_MEMORY_PROJECTS` at once, with the story key `RADAR-<c
 the job (`src/radar/jobs.ts`), fencing the card and the memory answer as data → it hands the job to
 the agent → it saves the whole run and writes `radar.run` to the audit log. If project memory does not
 answer, the agent still works from the card alone, and the run says so.
+
+### The Architecture Agent (`src/architecture/`, migration `008_architecture.sql`)
+
+The team's Architecture Agent is a separate app (Python, on Vercel). It interviews a developer with
+multiple-choice rounds, reads back every decision, then writes a 19-section architecture document that
+proves 62 mandatory standards. FlightDeck runs it for requests marked **Needs architect** (they break the
+pilot fence: new tables, a new app), and the tech lead signs the document off: the **H2** tech gate.
+
+- **One key, on the server.** FlightDeck calls the agent's TDRF intake (`POST /api/tdrf/request`) and its
+  session API with its own client key (`ARCH_AGENT_KEY` here, `ARCH_AGENT_CLIENT_KEY_FLIGHTDECK` on the
+  agent). The browser never sees it. The agent keeps the conversation and the document.
+- **Turns run in the background.** A turn runs the model and can take minutes (the agent's limit is 300 s),
+  so a start, a set of answers or a revision answers 202 at once and the page polls the run.
+  `architecture_runs.busy_since` claims the run for one turn, so two people pressing at once never send two.
+  A turn not back after 7 minutes counts as stopped, and **Try again** sends it again: a start under the same
+  `request_id` (the agent returns the same run, never a second paid one), or "carry on" for a stopped turn.
+- **Only what the agent asked.** Answers are checked against the open round the agent sent: every question
+  answered, with the agent's own options or the person's own words. Requirements, revisions and comments
+  pass through the same PII Shield as the Radar's context (emails, phone numbers, Aadhaar, PAN removed).
+- **Who.** Developers, tech leads, the Head of Technology and the pipeline owner design. The tech lead or
+  the Head of Technology signs off, never on a run they started (nobody approves their own work). Asked-for
+  changes go to the agent at once, and the new version waits for a new decision.
+- Every start, set of answers, revision, retry and decision is in `audit_log` as `architecture.*`, without
+  the text itself.
 
 ### Sign-in safety
 
