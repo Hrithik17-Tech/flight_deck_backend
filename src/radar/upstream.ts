@@ -6,7 +6,7 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 export class UpstreamError extends Error {
   override name = 'UpstreamError';
   constructor(
-    readonly service: 'openwebui' | 'project_memory',
+    readonly service: 'openwebui' | 'project_memory' | 'architecture_agent',
     message: string,
     readonly status?: number,
   ) {

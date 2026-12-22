@@ -39,6 +39,18 @@ describe('settings', () => {
     expect(() => loadConfig({ ...BASE, CLIENT_IP_HEADER: 'bad header!' })).toThrow(/header name/);
   });
 
+  it('reads the Architecture Agent: https, or http on this laptop outside production', () => {
+    expect(loadConfig(BASE).architectureAgent).toBeUndefined();
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app/', ARCH_AGENT_KEY: 'k' }).architectureAgent).toEqual({ base: 'https://architecture-agent.vercel.app', key: 'k' });
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' }).architectureAgent?.base).toBe('http://localhost:8000');
+    expect(() => loadConfig({ ...BASE, NODE_ENV: 'production', ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
+    expect(() => loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://agent.example', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
+    // render.yaml always sets the URL: without the key the API still starts, with the agent "not connected".
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app' }).architectureAgent).toBeUndefined();
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app', ARCH_AGENT_KEY: '' }).architectureAgent).toBeUndefined();
+    expect(loadConfig({ ...BASE, ARCH_AGENT_KEY: 'k' }).architectureAgent).toBeUndefined();
+  });
+
   it('takes exact browser origins only', () => {
     expect(loadConfig({ ...BASE, CORS_ORIGINS: 'https://fd.onrender.com/, http://localhost:5180' }).corsOrigins).toEqual(['https://fd.onrender.com', 'http://localhost:5180']);
     expect(() => loadConfig({ ...BASE, CORS_ORIGINS: 'https://fd.onrender.com/app' })).toThrow(/origin only/);
