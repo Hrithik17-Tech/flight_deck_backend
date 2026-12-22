@@ -94,6 +94,24 @@ describe('the jobs Flight Control hands the agents', () => {
     expect(p).not.toContain('History:');
   });
 
+  it('says a new card is not sized yet, instead of passing its empty zeros off as a person’s numbers', () => {
+    const unsized = { stage: 'spotted', sample: false, extraEnrolmentsPerMonth: 0, buildPeopleDays: 0, runCostPerYear: 0, confidence: 'hunch', weeksToProof: 4 } as const;
+    const p = ideaJobPrompt(idea(unsized), 'size');
+    const [job = '', inputs = ''] = p.split('<inputs>');
+    expect(inputs).toContain('Numbers: not sized yet');
+    expect(inputs).not.toMatch(/set by a person|0 extra enrolments/);
+    // The ask to estimate is Flight Control's own, so it sits outside the data fence.
+    expect(job).toContain('has no numbers yet');
+    expect(job).toMatch(/best estimate/);
+  });
+
+  it('keeps a person’s numbers once the card is scored, even when they are zeros', () => {
+    const p = ideaJobPrompt(idea({ stage: 'scored', sample: false, extraEnrolmentsPerMonth: 0 }), 'size');
+    expect(p).toContain('Numbers on the card now (set by a person): 0 extra enrolments a month');
+    expect(p).not.toMatch(/no numbers yet|not sized yet/);
+    expect(ideaJobPrompt(idea({ stage: 'spotted', sample: true }), 'size')).toContain('sample numbers, not yet confirmed by a person');
+  });
+
   it('adds the card’s history to a lesson job', () => {
     const events: RadarIdeaEvent[] = [
       { id: '1', ideaId: 'employer-desk', action: 'moved', fromStage: 'testing', toStage: 'killed', detail: {}, at: '2027-01-30T00:00:00.000Z' },

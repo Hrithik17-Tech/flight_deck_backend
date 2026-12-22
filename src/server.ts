@@ -34,7 +34,10 @@ async function main(): Promise<void> {
   if (!config.openWebUI) app.log.warn('Open WebUI is not set up: the Radar agents will say they are not connected.');
   if (!config.openWebUI || !config.poaAgent.secret) app.log.warn('POA is not set up (OPENWEBUI_BASE_URL, OPENWEBUI_API_KEY and POA_ACTION_SECRET): requests to POA cannot be raised from FlightDeck.');
   if (!config.projectMemory) app.log.warn('Project memory is not set up: Radar agents will work from their cards alone.');
-  if (!config.architectureAgent) app.log.warn('The Architecture Agent is not set up: its screen will say it is not connected.');
+  if (!config.architectureAgent) {
+    const why = process.env.ARCH_AGENT_URL && !process.env.ARCH_AGENT_KEY ? ' ARCH_AGENT_URL is set but ARCH_AGENT_KEY is missing.' : '';
+    app.log.warn(`The Architecture Agent is not set up: its screen will say it is not connected.${why}`);
+  }
   if (config.env === 'production' && config.corsOrigins.length === 0) app.log.warn('CORS_ORIGINS is empty: browsers on another address cannot call this API.');
 
   const stop = async (signal: string): Promise<void> => {

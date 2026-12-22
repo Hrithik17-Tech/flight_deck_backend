@@ -45,7 +45,10 @@ describe('settings', () => {
     expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' }).architectureAgent?.base).toBe('http://localhost:8000');
     expect(() => loadConfig({ ...BASE, NODE_ENV: 'production', ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
     expect(() => loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://agent.example', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
-    expect(() => loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app' })).toThrow(/ARCH_AGENT_KEY/);
+    // render.yaml always sets the URL: without the key the API still starts, with the agent "not connected".
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app' }).architectureAgent).toBeUndefined();
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app', ARCH_AGENT_KEY: '' }).architectureAgent).toBeUndefined();
+    expect(loadConfig({ ...BASE, ARCH_AGENT_KEY: 'k' }).architectureAgent).toBeUndefined();
   });
 
   it('takes exact browser origins only', () => {
@@ -261,10 +264,28 @@ describe('the Open WebUI client', () => {
     expect(calls).toBe(2);
   });
 
+  it('tells a missing agent from an agent whose AI model is gone', async () => {
+    const withModels = (models: () => Response) =>
+      createOpenWebUIClient(cfg, async (url) => (String(url).endsWith('/api/models') ? models() : jsonResponse({ detail: 'Model not found' }, 400)));
+    const listed = withModels(() => jsonResponse({ data: [{ id: 'm' }] }));
+    await expect(listed.chat('m', 'p')).rejects.toThrow(/the AI model it runs on is not available/);
+    const absent = withModels(() => jsonResponse({ data: [{ id: 'other' }] }));
+    await expect(absent.chat('m', 'p')).rejects.toThrow(/This agent is not in Open WebUI yet/);
+    const unknown = withModels(() => jsonResponse({}, 500));
+    await expect(unknown.chat('m', 'p')).rejects.toThrow(/could not find this agent or the AI model it runs on/);
+  });
+
+  it('asks for a fresh model list before saying which it is, not the cached one', async () => {
+    let ids = ['other'];
+    const client = createOpenWebUIClient(cfg, async (url) => (String(url).endsWith('/api/models') ? jsonResponse({ data: ids.map((id) => ({ id })) }) : jsonResponse({ detail: 'Model not found' }, 400)), () => 0);
+    await client.listModels();
+    ids = ['other', 'm'];
+    await expect(client.chat('m', 'p')).rejects.toThrow(/the AI model it runs on is not available/);
+  });
+
   it('words failures for the person on the page', async () => {
     const as = (status: number, body: unknown = {}) => createOpenWebUIClient(cfg, async () => jsonResponse(body, status));
     await expect(as(401).chat('m', 'p')).rejects.toThrow(/refused FlightDeck’s key/);
-    await expect(as(400, { detail: 'Model not found' }).chat('m', 'p')).rejects.toThrow(/agents:sync/);
     await expect(as(500).chat('m', 'p')).rejects.toThrow(/HTTP 500/);
     await expect(as(200, { choices: [] }).chat('m', 'p')).rejects.toThrow(/not with a chat reply/);
     await expect(createOpenWebUIClient(cfg, async () => { throw new TypeError('fetch failed'); }).chat('m', 'p')).rejects.toThrow(/could not be reached/);
