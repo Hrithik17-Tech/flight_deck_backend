@@ -65,6 +65,15 @@ class FakePoa implements PoaAgent {
         this.gates = this.gates.map((q) => (q.id === args.question_id ? { ...q, status: 'answered' } : q));
         if (args.decision === 'approve') this.status = 'HANDED_OFF';
         return { accepted: true, question_id: args.question_id, outcome: args.decision === 'approve' ? 'plan approved; agents start' : 're-planning' };
+      case 'waiting_for_people': {
+        if (this.status === 'CANCELLED') return { requests: [], at: '' };
+        const waiting = [
+          ...this.gates.filter((g) => g.status === 'open').map((g) => ({ id: g.id, kind: g.kind, question: g.prompt, source: 'decision' })),
+          ...this.team.filter((q) => q.answered == null).map((q) => ({ id: q.id, kind: q.kind, question: q.question, source: 'team' })),
+        ];
+        const requests = Array.from({ length: this.n }, (_, i) => ({ request_id: `RUN-TEST0${i + 1}`, title: 'POA title', status: this.status, waiting }));
+        return { requests: waiting.length ? requests : [], at: '' };
+      }
       case 'cancel_request':
         this.status = 'CANCELLED';
         return { request_id: args.request_id, status: 'CANCELLED', error: null };     // POA's view has its own empty error field
@@ -336,6 +345,35 @@ describe('requests to POA from FlightDeck', () => {
     // POA leaves the scope question open on the cancelled run: nothing is shown to answer, and there is nothing to cancel
     const after = await call<{ view: { status: string; questions: unknown[]; can: { cancel: boolean } } }>(app, 'GET', '/api/poa/requests/RUN-TEST01?fresh=1', { token: token.asha! });
     expect(after.body.data?.view).toMatchObject({ status: 'CANCELLED', questions: [], can: { cancel: false } });
+  });
+
+  it('lists what waits for each person, by the same rules as answering, in one shared read of POA', async () => {
+    let clock = 1_000_000;
+    const timed = await testApp({ db, poa, now: () => clock });
+    const get = (who: string | undefined, q = '') => call<W>(timed, 'GET', `/api/poa/waiting${q}`, who ? { token: token[who]! } : {});
+    type W = { items: { requestId: string; kind: string; who: string }[]; count: number };
+    await raise('asha');
+    await raise('arun', 'Arun’s request');
+    const mine = await get('asha');
+    expect(mine.status).toBe(200);
+    expect(mine.body.data?.items.map((i) => [i.requestId, i.kind])).toEqual([['RUN-TEST01', 'scope']]);   // her own only; never "deliverables"
+    expect((await get('rohan')).body.data?.items.map((i) => i.requestId)).toEqual(['RUN-TEST01', 'RUN-TEST02']);   // a PO triages both
+    expect((await get('kabir')).body.data?.count).toBe(0);
+    expect(poa.calls.filter((c) => c.tool === 'waiting_for_people')).toHaveLength(1);                    // one read, shared
+    const list = await call<{ requests: { needsPeople: boolean }[] }>(timed, 'GET', '/api/poa/requests', { token: token.rohan! });
+    expect(list.body.data?.requests.every((r) => r.needsPeople)).toBe(true);
+
+    poa.planReady();
+    poa.team = [];
+    clock += 10_000;
+    expect((await get('farah', '?fresh=1')).body.data?.count).toBe(0);                                     // within 20 s: the shared read
+    clock += 15_000;
+    const fresh = await get('farah', '?fresh=1');
+    expect(fresh.body.data?.items.map((i) => i.kind)).toEqual(['plan_approval', 'plan_approval']);       // a tech lead approves plans
+    expect((await get('kabir')).body.data?.count).toBe(0);
+    expect(poa.calls.filter((c) => c.tool === 'waiting_for_people')).toHaveLength(2);
+    expect((await get(undefined)).status).toBe(401);
+    await timed.close();
   });
 
   it('tells each seat what it may do', async () => {

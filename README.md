@@ -209,6 +209,9 @@ testing, hand-off and hosting.
 - **No personal details leave.** Titles, descriptions, answers, notes and cancel reasons pass through the
   PII Shield (`cleanText` / `cleanField`: emails, phone numbers, Aadhaar and PAN removed) before POA.
 - **Live links.** A request's live address is passed on only when it is a plain `https://` address.
+- **What waits on whom.** `GET /api/poa/waiting` lists the questions and decisions the signed-in person
+  may answer, across the requests they may see. It is one read of POA shared by everyone: two minutes for
+  the app's once-a-minute check, 20 seconds when someone asks for it fresh, and dropped after any change.
 - `poa_requests` keeps who asked, the title and the last status seen; POA keeps the request itself. Every
   raise, answer, decision and cancel is in `audit_log` as `poa.*`.
 

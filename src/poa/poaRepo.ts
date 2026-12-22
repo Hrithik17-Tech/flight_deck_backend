@@ -70,6 +70,18 @@ export async function listPoaRequests(db: Queryable, onlyAskedBy: number | null,
   return rows.map(toPoaRequest);
 }
 
+/**
+ * What POA's read of everything waiting says: the listed requests wait for people (with POA's status now),
+ * every other one does not.
+ */
+export async function notePoaWaiting(db: Queryable, waiting: { requestId: string; status: string }[]): Promise<void> {
+  const ids = waiting.map((w) => w.requestId);
+  await db.query('UPDATE poa_requests SET needs_people = (request_id = ANY($1::text[])) WHERE needs_people <> (request_id = ANY($1::text[]))', [ids]);
+  for (const w of waiting) {
+    if (w.status) await db.query('UPDATE poa_requests SET status = $2, seen_at = now() WHERE request_id = $1', [w.requestId, w.status.slice(0, 60)]);
+  }
+}
+
 export async function notePoaStatus(
   db: Queryable,
   requestId: string,

@@ -18,7 +18,7 @@ import { SIGNATURE_ARG, signAction } from './poaSignature.js';
  * question for someone or touch another request.
  */
 
-export type ToolName = 'submit_request' | 'request_overview' | 'answer_question' | 'decide' | 'cancel_request';
+export type ToolName = 'submit_request' | 'request_overview' | 'answer_question' | 'decide' | 'cancel_request' | 'waiting_for_people';
 
 export interface PoaAgentSettings {
   /** The Open WebUI model of POA's agent. */
@@ -63,6 +63,7 @@ const TIMEOUT_OF: Readonly<Record<ToolName, number>> = {
   answer_question: WRITE_TIMEOUT_MS,
   decide: WRITE_TIMEOUT_MS,
   cancel_request: READ_TIMEOUT_MS,
+  waiting_for_people: READ_TIMEOUT_MS,
 };
 
 interface OutputItem {

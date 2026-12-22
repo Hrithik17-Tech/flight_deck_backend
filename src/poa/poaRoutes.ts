@@ -11,7 +11,7 @@ import { cleanField } from '../radar/memoryRules.js';
 import { UpstreamError } from '../radar/upstream.js';
 import type { PublicUser } from '../users/usersRepo.js';
 import { PoaRefused, type PoaAgent, type ToolName } from './poaAgent.js';
-import { findPoaRequest, insertPoaRequest, listPoaRequests, notePoaStatus, type PoaRequest } from './poaRepo.js';
+import { findPoaRequest, insertPoaRequest, listPoaRequests, notePoaStatus, notePoaWaiting, type PoaRequest } from './poaRepo.js';
 import { canCancel, canDecide, canRaise, canSee, canSeeAll, DECISION_RULES, ruleFor } from './poaRules.js';
 
 /**
@@ -89,6 +89,12 @@ export interface PoaView {
 
 const CACHE_MS = 20_000;
 /**
+ * Everything waiting for people is one read of POA shared by everyone (each read is an Open WebUI chat): pages
+ * polling for a badge reuse it for two minutes; someone who opens the list asks for it fresh, at most every 20 s.
+ */
+const WAITING_MS = 120_000;
+const WAITING_FRESH_MS = 20_000;
+/**
  * POA questions FlightDeck does not show: which output formats an API client wants. POA goes on with its defaults
  * when nobody answers, and a decision cannot answer it, so it would only sit there open forever.
  */
@@ -111,6 +117,18 @@ function roundOf(c: Record<string, unknown>): Record<string, unknown> {
     text: str(c.text), roundTitle: str(c.round_title), agentMessage: str(c.agent_message), multi: c.multi === true,
     order: typeof c.order === 'number' ? c.order : 0,
   };
+}
+
+/** One thing a person is waiting on, as the "Waiting for you" lists show it. */
+export interface PoaWaitingItem {
+  requestId: string;
+  title: string;
+  status: string;
+  askedBy: string;
+  id: string;
+  kind: string;
+  question: string;
+  who: string;
 }
 
 export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetchedAt: string): PoaView {
@@ -189,6 +207,9 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
   const cache = new Map<string, { at: number; raw: unknown }>();
   /** Requests with a write still out (one at a time each), and how many calls are out overall. */
   const busy = new Set<string>();
+  /** The shared read of what waits for people; dropped after any write, so the next read shows the change. */
+  let waitingRead: { at: number; raw: unknown } | undefined;
+  let waitingNow: Promise<unknown> | undefined;
   let inFlight = 0;
 
   const agent = (): PoaAgent => {
@@ -240,8 +261,47 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
     } finally {
       busy.delete(id);
       cache.delete(id);
+      waitingRead = undefined;
     }
   }
+
+  /** POA's list of what waits for people, shared; it also refreshes each request's "needs people" in the list. */
+  async function waitingRaw(fresh: boolean): Promise<unknown> {
+    if (waitingRead && now() - waitingRead.at < (fresh ? WAITING_FRESH_MS : WAITING_MS)) return waitingRead.raw;
+    waitingNow ??= (async () => {
+      try {
+        const raw = await ask('waiting_for_people', {});
+        waitingRead = { at: now(), raw };
+        await notePoaWaiting(db, arr(obj(raw).requests).map(obj).map((r) => ({ requestId: str(r.request_id), status: str(r.status) }))
+          .filter((r) => RID.safeParse(r.requestId).success));
+        return raw;
+      } finally {
+        waitingNow = undefined;
+      }
+    })();
+    return waitingNow;
+  }
+
+  /** What waits for this person: only requests they may see, only what they may answer or decide. */
+  app.get('/api/poa/waiting', signedIn, async (req) => {
+    const user = userOf(req);
+    const fresh = (req.query as { fresh?: string } | undefined)?.fresh === '1';
+    const raw = await waitingRaw(fresh);
+    const items: PoaWaitingItem[] = [];
+    for (const r of arr(obj(raw).requests).map(obj)) {
+      const requestId = str(r.request_id);
+      if (!RID.safeParse(requestId).success || OVER.has(str(r.status))) continue;
+      const record = await findPoaRequest(db, requestId);
+      if (!record || !canSee(user, record.askedBy)) continue;      // raised elsewhere, or not this person's to see
+      for (const w of arr(r.waiting).map(obj)) {
+        const kind = str(w.kind);
+        if (NOT_SHOWN.has(kind) || !canDecide(user, kind, record.askedBy)) continue;
+        items.push({ requestId, title: record.title, status: str(r.status), askedBy: record.askedByName, id: str(w.id), kind,
+          question: str(w.question), who: ruleFor(kind).who });
+      }
+    }
+    return ok({ items, count: items.length, at: new Date(waitingRead?.at ?? now()).toISOString() });
+  });
 
   app.get('/api/poa/me', signedIn, async (req) => {
     const user = userOf(req);
@@ -283,6 +343,7 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
       requestId, title: body.title, askedBy: user.id, askedByName: user.displayName,
       status: str(out.status), stage: str(out.stage), summary: str(out.summary),
     });
+    waitingRead = undefined;
     await audit(req, { action: 'poa.raise', outcome: 'ok', detail: { requestId, title: body.title } });
     return ok({ request: record });
   });
