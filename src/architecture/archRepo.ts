@@ -110,6 +110,20 @@ export async function finishTurn(db: Queryable, id: string, error: string | null
   await db.query('UPDATE architecture_runs SET busy_since = NULL, last_error = $2, updated_at = now() WHERE id = $1', [id, error]);
 }
 
+/**
+ * A turn that never came back (the server restarted, or the call was lost): the run is freed and shown as
+ * failed, so Try again appears. Only a claim older than staleMs, so a fresh turn is never touched.
+ */
+export async function failStale(db: Queryable, id: string, staleMs: number, reason: string): Promise<boolean> {
+  const { rows } = await db.query<{ id: string }>(
+    `UPDATE architecture_runs SET busy_since = NULL, last_error = $3, status = 'failed', updated_at = now()
+     WHERE id = $1 AND busy_since IS NOT NULL AND busy_since < now() - make_interval(secs => $2::double precision / 1000)
+     RETURNING id`,
+    [id, staleMs, reason],
+  );
+  return rows.length > 0;
+}
+
 /** Keeps the list's copy of where the run stands in step with the agent. */
 export async function syncState(db: Queryable, id: string, s: { status: RunStatus; docVersion: number; decision: Decision | null }): Promise<void> {
   await db.query(

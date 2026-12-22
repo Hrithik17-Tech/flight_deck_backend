@@ -126,11 +126,12 @@ function openWebUIOf(e: Env): OpenWebUIConfig | undefined {
 }
 
 function archAgentOf(e: Env): ArchAgentConfig | undefined {
-  if (!e.ARCH_AGENT_URL && !e.ARCH_AGENT_KEY) return undefined;
+  // render.yaml always sets the URL; the key is set by hand. Until it is, the screen says "not connected"
+  // instead of the whole API refusing to start.
+  if (!e.ARCH_AGENT_URL || !e.ARCH_AGENT_KEY) return undefined;
   // http only for the agent running on this laptop (uvicorn on :8000), never in production.
   const local = e.NODE_ENV !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(e.ARCH_AGENT_URL);
   if (!isHttps(e.ARCH_AGENT_URL) && !local) throw new ConfigError('ARCH_AGENT_URL must be an https:// address, eg https://architecture-agent.vercel.app.');
-  if (!e.ARCH_AGENT_KEY) throw new ConfigError('ARCH_AGENT_KEY is missing while ARCH_AGENT_URL is set.');
   return { base: e.ARCH_AGENT_URL.replace(/\/+$/, ''), key: e.ARCH_AGENT_KEY };
 }
 

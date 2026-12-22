@@ -25,6 +25,8 @@ export const MAX_COMMENT = 1_000;
 export const MAX_STARTS_PER_DAY = 20;
 /** A turn the agent has not come back from in this long died (the agent's own limit is 300 s). */
 export const STALE_TURN_MS = 7 * 60_000;
+/** Shown on a run whose turn never came back (eg the server restarted while it was out). */
+export const STALE_TURN_REASON = 'The agent did not come back within 7 minutes (FlightDeck’s server may have restarted). Try again.';
 
 const MAX_TEXT = 40_000;
 const MAX_MARKDOWN = 1_500_000;
@@ -221,7 +223,9 @@ export function readSession(raw: unknown): ArchSession | null {
         openQuestions: strs(doc.open_questions, 40, 600),
       }
     : undefined;
-  const approval = isObj(raw.approval) ? readApproval(raw.approval) : null;
+  // A sign-off counts only for the version it was given on: after a revision the new version waits for its own.
+  const given = isObj(raw.approval) ? readApproval(raw.approval) : null;
+  const approval = given && document && given.documentVersion === document.version ? given : null;
   const usage = isObj(raw.usage) ? raw.usage : null;
   const cost = usage ? num(usage.cost_usd) : undefined;
   const updatedAt = str(raw.updated_at, 40);

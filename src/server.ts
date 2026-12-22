@@ -30,7 +30,10 @@ async function main(): Promise<void> {
   if ((await countUsers(db)) === 0) app.log.warn('No accounts yet. Run `npm run db:seed` against this database (see README).');
   if (!config.openWebUI) app.log.warn('Open WebUI is not set up: the Radar agents will say they are not connected.');
   if (!config.projectMemory) app.log.warn('Project memory is not set up: Radar agents will work from their cards alone.');
-  if (!config.architectureAgent) app.log.warn('The Architecture Agent is not set up: its screen will say it is not connected.');
+  if (!config.architectureAgent) {
+    const why = process.env.ARCH_AGENT_URL && !process.env.ARCH_AGENT_KEY ? ' ARCH_AGENT_URL is set but ARCH_AGENT_KEY is missing.' : '';
+    app.log.warn(`The Architecture Agent is not set up: its screen will say it is not connected.${why}`);
+  }
   if (config.env === 'production' && config.corsOrigins.length === 0) app.log.warn('CORS_ORIGINS is empty: browsers on another address cannot call this API.');
 
   const stop = async (signal: string): Promise<void> => {

@@ -45,7 +45,10 @@ describe('settings', () => {
     expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' }).architectureAgent?.base).toBe('http://localhost:8000');
     expect(() => loadConfig({ ...BASE, NODE_ENV: 'production', ARCH_AGENT_URL: 'http://localhost:8000', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
     expect(() => loadConfig({ ...BASE, ARCH_AGENT_URL: 'http://agent.example', ARCH_AGENT_KEY: 'k' })).toThrow(/https/);
-    expect(() => loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app' })).toThrow(/ARCH_AGENT_KEY/);
+    // render.yaml always sets the URL: without the key the API still starts, with the agent "not connected".
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app' }).architectureAgent).toBeUndefined();
+    expect(loadConfig({ ...BASE, ARCH_AGENT_URL: 'https://architecture-agent.vercel.app', ARCH_AGENT_KEY: '' }).architectureAgent).toBeUndefined();
+    expect(loadConfig({ ...BASE, ARCH_AGENT_KEY: 'k' }).architectureAgent).toBeUndefined();
   });
 
   it('takes exact browser origins only', () => {
