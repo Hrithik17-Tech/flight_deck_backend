@@ -112,7 +112,7 @@ items' own links are stored, never fetched. On the daily schedule it runs first,
 signals to turn into cards.
 
 **Card-building automations** (`src/radar/automationRunner.ts`, migration `005_radar_automations.sql`).
-A fifth agent, **Card Builder** (`flightdeck-card-builder`, gpt-4.1), answers in JSON only:
+A fifth agent, **Card Builder** (`flightdeck-card-builder`, Gemini 3.8 Flash), answers in JSON only:
 
 - `outside_cards`: reads up to 8 outside signals that no card uses yet, and the cards already on the Radar.
   Each card it makes must name the signals it comes from; those signals then point at the card.
