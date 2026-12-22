@@ -130,18 +130,18 @@ export function toolResultOf(message: StoredMessage, tool: ToolName, args: Reado
   const calls = items.filter((i) => i.type === 'function_call' && (i.tool_id === toolId || i.name === tool));
   const ours = calls.filter((c) => c.name === tool);
   if (calls.length !== 1 || ours.length !== 1) {
-    if (calls.length === 0) throw new NotRun('openwebui', 'POA’s agent in Open WebUI did not run its tool. Try again.');
-    throw new UpstreamError('openwebui', 'POA’s agent in Open WebUI did more than FlightDeck asked, so its answer was not used. Try again.');
+    if (calls.length === 0) throw new NotRun('openwebui', 'FlightDeck’s agent in Open WebUI did not run its tool. Try again.');
+    throw new UpstreamError('openwebui', 'FlightDeck’s agent in Open WebUI did more than it was asked, so its answer was not used. Try again.');
   }
   const call = ours[0]!;
   if (!sameArgs(args, call.arguments)) {
-    throw new UpstreamError('openwebui', 'POA’s agent in Open WebUI changed what FlightDeck asked, so its answer was not used. Try again.');
+    throw new UpstreamError('openwebui', 'FlightDeck’s agent in Open WebUI changed what it was asked, so its answer was not used. Try again.');
   }
   const out = items.find((i) => i.type === 'function_call_output' && i.call_id === call.call_id);
   const text = out ? resultText(out.output) : undefined;
-  if (text === undefined) throw new UpstreamError('openwebui', 'POA’s tool ran in Open WebUI but gave no result. Try again.');
+  if (text === undefined) throw new UpstreamError('openwebui', 'FlightDeck’s agent ran its tool in Open WebUI but gave no result. Try again.');
   const data = parse(text);
-  if (data === null) throw new UpstreamError('openwebui', 'POA’s tool gave a result FlightDeck could not read.');
+  if (data === null) throw new UpstreamError('openwebui', 'FlightDeck’s agent gave a result the server could not read.');
   // The tool reports a failure as {"error": "<text>", "detail"?}. POA's own results can carry an empty `error` field
   // (a request's view has "error": null), which is not a failure.
   const failure = typeof data === 'object' && !Array.isArray(data) ? (data as { error?: unknown }).error : undefined;
@@ -212,7 +212,7 @@ export function createPoaAgent(
         }),
       });
       const chatId = (created as { id?: unknown } | null)?.id;
-      if (typeof chatId !== 'string') throw new UpstreamError('openwebui', 'Open WebUI did not open a chat for POA’s agent.');
+      if (typeof chatId !== 'string') throw new UpstreamError('openwebui', 'Open WebUI did not open a chat for FlightDeck’s agent.');
       try {
         // Open WebUI may hold this call open while the tool runs (a big request takes POA a while). The stored chat is
         // the source of truth, so a slow answer here is not a failure: keep reading the chat until the deadline.
@@ -241,9 +241,9 @@ export function createPoaAgent(
             throw e;
           });
           const message = (chat as { chat?: { history?: { messages?: Record<string, StoredMessage> } } } | null)?.chat?.history?.messages?.[replyId];
-          if (message?.error) throw new UpstreamError('openwebui', 'POA’s agent in Open WebUI hit an error. Try again.');
+          if (message?.error) throw new UpstreamError('openwebui', 'FlightDeck’s agent in Open WebUI hit an error. Try again.');
           if (message?.done) return toolResultOf(message, tool, args, settings.toolId);
-          if (now() > deadline) throw new UpstreamError('openwebui', 'POA’s agent in Open WebUI took too long. The request may still have moved on: reload in a minute.');
+          if (now() > deadline) throw new UpstreamError('openwebui', 'FlightDeck’s agent in Open WebUI took too long. The request may still have moved on: reload in a minute.');
         }
       } finally {
         await call(`/api/v1/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' }).catch(() => undefined);

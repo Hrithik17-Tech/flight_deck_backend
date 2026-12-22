@@ -11,7 +11,10 @@ import { cleanField } from '../radar/memoryRules.js';
 import { UpstreamError } from '../radar/upstream.js';
 import type { PublicUser } from '../users/usersRepo.js';
 import { PoaRefused, type PoaAgent, type ToolName } from './poaAgent.js';
-import { findPoaRequest, insertPoaRequest, listPoaRequests, notePoaStatus, notePoaWaiting, type PoaRequest } from './poaRepo.js';
+import {
+  activePeople, addPoaEvent, findPoaRequest, insertPoaRequest, listPoaEvents, listPoaRequests, listPoaUpdatesFor, notePoaStatus,
+  notePoaWaiting, type PoaEvent, type PoaRequest,
+} from './poaRepo.js';
 import { canCancel, canDecide, canRaise, canSee, canSeeAll, DECISION_RULES, ruleFor } from './poaRules.js';
 
 /**
@@ -28,7 +31,7 @@ export interface PoaDeps {
   now?: () => number;
 }
 
-const RID = z.string().regex(/^RUN-[A-Z0-9]{4,16}$/, 'That is not a POA request id (RUN-…).');
+const RID = z.string().regex(/^RUN-[A-Z0-9]{4,16}$/, 'That is not a request id (RUN-…).');
 const QID = z.string().regex(/^[A-Za-z0-9._@:-]{1,120}$/, 'That is not a question id.');
 const OPTION = z.string().regex(/^[A-Za-z0-9._:-]{1,60}$/, 'That is not an option id.');
 const words = (max: number) => z.string().trim().max(max, `Keep it under ${max} characters.`);
@@ -68,6 +71,8 @@ export interface PoaQuestion {
   context: Record<string, unknown>;
   who: string;
   canAnswer: boolean;
+  /** By name: the people who may answer or decide it (the asker never, for approvals; the super admin left out). */
+  people: string[];
 }
 
 export interface PoaView {
@@ -85,6 +90,8 @@ export interface PoaView {
   trimmed: string;
   can: { cancel: boolean };
   fetchedAt: string;
+  /** What happened so far, oldest first: raised, answers, decisions with their notes, a cancel with its reason, POA's moves. */
+  history: PoaEvent[];
 }
 
 const CACHE_MS = 20_000;
@@ -131,7 +138,16 @@ export interface PoaWaitingItem {
   who: string;
 }
 
-export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetchedAt: string): PoaView {
+type Person = { id: number; displayName: string; role: string };
+
+/** Who may decide one kind of question on this request, by name. The super admin may always, so is named only when no one else may. */
+export function peopleFor(kind: string, askedBy: number | null, people: readonly Person[]): string[] {
+  const may = people.filter((p) => canDecide({ id: p.id, username: '', displayName: p.displayName, role: p.role as PublicUser['role'], personaId: null, superAdmin: p.role === 'super_admin' }, kind, askedBy));
+  const named = may.filter((p) => p.role !== 'super_admin');
+  return (named.length ? named : may).map((p) => p.displayName).slice(0, 12);
+}
+
+export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetchedAt: string, history: PoaEvent[] = [], people: readonly Person[] = []): PoaView {
   const o = obj(raw);
   const pipeline = obj(o.pipeline);
   const req = obj(o.request);
@@ -148,6 +164,7 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     context: str(q.kind) === 'arch_question' ? roundOf(obj(q.context)) : {},
     who: ruleFor(str(q.kind)).who,
     canAnswer: decide(str(q.kind)),
+    people: peopleFor(str(q.kind), record.askedBy, people),
   }));
   const gates: PoaQuestion[] = arr(o.decisions).map(obj).filter((q) => (str(q.status) === 'open' || q.status === undefined) && !NOT_SHOWN.has(str(q.kind))).map((q) => ({
     id: str(q.id),
@@ -160,18 +177,20 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     context: obj(q.context),
     who: ruleFor(str(q.kind)).who,
     canAnswer: decide(str(q.kind)),
+    people: peopleFor(str(q.kind), record.askedBy, people),
   }));
   const agents = Object.entries(obj(pipeline.agents)).map(([agent, v]) => {
     const a = obj(v);
     return { agent, state: str(a.state), message: str(a.message), task: str(a.task) };
   });
-  const status = str(pipeline.status) || str(req.status);
+  // a request POA has only just started may not report a status yet: the one it gave when raised stands
+  const status = str(pipeline.status) || str(req.status) || record.status;
   const over = OVER.has(status);
   return {
     request: record,
     status,
-    stage: str(pipeline.stage),
-    summary: str(pipeline.summary),
+    stage: str(pipeline.stage) || record.stage,
+    summary: str(pipeline.summary) || record.summary,
     error: typeof req.error === 'string' ? req.error : req.error ? str(obj(req.error).message ?? JSON.stringify(req.error)) : '',
     liveUrl: safeLiveUrl(str(pipeline.live_url)),
     costUsd: typeof pipeline.poa_ai_cost_usd === 'number' ? pipeline.poa_ai_cost_usd : 0,
@@ -183,6 +202,7 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     trimmed: str(o.trimmed),
     can: { cancel: !over && canCancel(user, record.askedBy) },
     fetchedAt,
+    history,
   };
 }
 
@@ -191,11 +211,11 @@ function failureToHttp(e: unknown): HttpError {
   if (e instanceof HttpError) return e;
   if (e instanceof PoaRefused) {
     const status = e.status === 404 ? 404 : e.status === 409 ? 409 : e.status === 422 || e.status === 400 ? 422 : 502;
-    return new HttpError(status, status === 502 ? 'poa_failed' : 'poa_refused', e.message.replace(/^POA answered \d{3}: ?/, '') || 'POA said no.');
+    return new HttpError(status, status === 502 ? 'poa_failed' : 'poa_refused', e.message.replace(/^POA answered \d{3}: ?/, '').replace(/\bPOA\b/g, 'FlightDeck') || 'FlightDeck’s agents said no.');
   }
   if (e instanceof UpstreamError && /too long/.test(e.message)) return new HttpError(504, 'poa_slow', e.message);
   if (e instanceof UpstreamError) return new HttpError(502, 'openwebui_failed', e.message);
-  return new HttpError(502, 'poa_failed', 'POA could not be reached through Open WebUI.');
+  return new HttpError(502, 'poa_failed', 'FlightDeck’s agents could not be reached through Open WebUI.');
 }
 
 export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
@@ -213,13 +233,13 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
   let inFlight = 0;
 
   const agent = (): PoaAgent => {
-    if (!poa) throw new HttpError(503, 'poa_not_connected', 'POA is not connected: the server has no Open WebUI key (OPENWEBUI_BASE_URL, OPENWEBUI_API_KEY).');
+    if (!poa) throw new HttpError(503, 'poa_not_connected', 'FlightDeck’s agents are not connected: the server has no Open WebUI key (OPENWEBUI_BASE_URL, OPENWEBUI_API_KEY).');
     return poa;
   };
 
   async function ask(tool: ToolName, args: Record<string, string>): Promise<unknown> {
     const a = agent();
-    if (inFlight >= MAX_IN_FLIGHT) throw new HttpError(429, 'busy', 'POA is busy with other people’s requests. Try again in a moment.');
+    if (inFlight >= MAX_IN_FLIGHT) throw new HttpError(429, 'busy', 'FlightDeck is busy with other people’s requests. Try again in a moment.');
     inFlight += 1;
     try {
       return await a.run(tool, args);
@@ -246,8 +266,12 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
     return raw;
   }
 
-  async function remember(id: string, raw: unknown): Promise<void> {
+  async function remember(id: string, raw: unknown, before?: PoaRequest): Promise<void> {
     const p = obj(obj(raw).pipeline);
+    const status = str(p.status);
+    if (before && status && before.status && status !== before.status) {
+      await addPoaEvent(db, { requestId: id, actorId: null, actorName: 'FlightDeck', kind: 'moved', decision: status, note: str(p.stage) || str(p.summary) });
+    }
     const qs = [...arr(obj(raw).decisions).map(obj).filter((q) => str(q.status) === 'open' && !NOT_SHOWN.has(str(q.kind))), ...arr(obj(raw).team_questions).map(obj).filter((q) => q.answered == null)];
     await notePoaStatus(db, id, { status: str(p.status), stage: str(p.stage), summary: str(p.summary), needsPeople: qs.length > 0 });
   }
@@ -303,6 +327,19 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
     return ok({ items, count: items.length, at: new Date(waitingRead?.at ?? now()).toISOString() });
   });
 
+  /**
+   * What happened to this person's own requests since ?since= (an ISO time; default the last 7 days): decisions by
+   * others with their notes, a cancel with its reason, POA's moves. From FlightDeck's own records: no POA call.
+   */
+  app.get('/api/poa/updates', signedIn, async (req) => {
+    const user = userOf(req);
+    const q = parseOr400(z.object({ since: z.string().datetime({ offset: true }).optional() }), req.query ?? {});
+    const week = new Date(now() - 7 * 24 * 3600_000);
+    const since = q.since ? new Date(Math.max(new Date(q.since).getTime(), week.getTime())) : week;
+    const items = await listPoaUpdatesFor(db, user.id, since);
+    return ok({ items, count: items.length, at: new Date(now()).toISOString() });
+  });
+
   app.get('/api/poa/me', signedIn, async (req) => {
     const user = userOf(req);
     return ok({
@@ -333,17 +370,20 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
     const out = obj(await ask('submit_request', { title: body.title, description: body.description, for_person: user.displayName, idempotency_key: key }).catch(async (e: unknown) => {
       await audit(req, { action: 'poa.raise', outcome: 'error', detail: { title: body.title, reason: e instanceof Error ? e.message : '' } });
       if (e instanceof HttpError && e.status === 504) {
-        throw new HttpError(504, 'poa_slow', 'POA is still starting this request. Press “Send to POA” again in a minute: you will get the same request, not a second one.');
+        throw new HttpError(504, 'poa_slow', 'FlightDeck is still starting this request. Press “Send” again in a minute: you will get the same request, not a second one.');
       }
       throw e;
     }));
     const requestId = str(out.request_id);
-    if (!RID.safeParse(requestId).success) throw new HttpError(502, 'poa_failed', 'POA did not say which request it started.');
+    if (!RID.safeParse(requestId).success) throw new HttpError(502, 'poa_failed', 'FlightDeck’s agent did not say which request it started.');
     const record = await insertPoaRequest(db, {
       requestId, title: body.title, askedBy: user.id, askedByName: user.displayName,
       status: str(out.status), stage: str(out.stage), summary: str(out.summary),
     });
     waitingRead = undefined;
+    if (!(await listPoaEvents(db, requestId, 1)).length) {
+      await addPoaEvent(db, { requestId, actorId: user.id, actorName: user.displayName, kind: 'raised', decision: str(out.status), note: str(out.stage) });
+    }
     await audit(req, { action: 'poa.raise', outcome: 'ok', detail: { requestId, title: body.title } });
     return ok({ request: record });
   });
@@ -353,16 +393,17 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
     const { user, record } = await recordFor(req, id);
     const fresh = (req.query as { fresh?: string } | undefined)?.fresh === '1';
     const raw = await overview(id, fresh);
-    await remember(id, raw);
+    await remember(id, raw, record);
     const latest = (await findPoaRequest(db, id)) ?? record;
-    return ok({ view: viewOf(raw, latest, user, new Date(cache.get(id)?.at ?? now()).toISOString()) });
+    const [history, people] = await Promise.all([listPoaEvents(db, id), activePeople(db)]);
+    return ok({ view: viewOf(raw, latest, user, new Date(cache.get(id)?.at ?? now()).toISOString(), history, people) });
   });
 
   /** The question as POA has it now (never as the page says it is), with who may answer it. */
   async function questionFor(id: string, questionId: string, user: PublicUser, record: PoaRequest): Promise<PoaQuestion> {
     const view = viewOf(await overview(id, true), record, user, new Date(now()).toISOString());
     const q = view.questions.find((x) => x.id === questionId);
-    if (!q) throw new HttpError(409, 'stale', 'That question is no longer open: someone answered it or POA moved on. Reload to see what it waits for now.');
+    if (!q) throw new HttpError(409, 'stale', 'That question is no longer open: someone answered it or the request moved on. Reload to see what it waits for now.');
     return q;
   }
 
@@ -387,6 +428,9 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
       const out = await ask('answer_question', {
         request_id: id, question_id: q.id, choices: body.choices.join(','), text: body.text, for_person: user.displayName,
       });
+      const picked = body.choices.map((c) => q.options.find((o) => o.id === c)?.label || c);
+      await addPoaEvent(db, { requestId: id, actorId: user.id, actorName: user.displayName, kind: 'answered', questionKind: q.kind, question: q.prompt,
+        decision: picked.join(', '), note: body.text });
       await audit(req, { action: 'poa.answer', outcome: 'ok', detail: { requestId: id, questionId: q.id, kind: q.kind, choices: body.choices } });
       return ok({ result: out });
     });
@@ -407,9 +451,11 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
       if (q.options.length > 0 && !q.options.some((o) => o.id === body.decision)) {
         throw new HttpError(400, 'bad_request', `Choose one of: ${q.options.map((o) => o.id).join(', ')}.`);
       }
-      if (['reject', 'changes'].includes(body.decision) && !body.note) throw new HttpError(400, 'bad_request', 'Say what should change: POA works from your words.');
+      if (['reject', 'changes'].includes(body.decision) && !body.note) throw new HttpError(400, 'bad_request', 'Say what should change: the team works from your words.');
       if (body.decision === 'answer' && !body.note) throw new HttpError(400, 'bad_request', 'Write your answers first.');
       const out = await ask('decide', { request_id: id, question_id: q.id, decision: body.decision, note: body.note, for_person: user.displayName });
+      await addPoaEvent(db, { requestId: id, actorId: user.id, actorName: user.displayName, kind: 'decided', questionKind: q.kind, question: q.prompt,
+        decision: body.decision, note: body.note });
       await audit(req, { action: 'poa.decide', outcome: 'ok', detail: { requestId: id, questionId: q.id, kind: q.kind, decision: body.decision } });
       return ok({ result: out });
     });
@@ -427,6 +473,7 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
     return exclusive(id, async () => {
       const out = await ask('cancel_request', { request_id: id, reason: body.reason, for_person: user.displayName });
       await notePoaStatus(db, id, { status: 'CANCELLED', stage: record.stage, summary: `Cancelled by ${user.displayName}: ${body.reason}`, needsPeople: false });
+      await addPoaEvent(db, { requestId: id, actorId: user.id, actorName: user.displayName, kind: 'cancelled', decision: 'cancel', note: body.reason });
       await audit(req, { action: 'poa.cancel', outcome: 'ok', detail: { requestId: id } });
       return ok({ result: out });
     });

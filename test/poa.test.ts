@@ -376,6 +376,56 @@ describe('requests to POA from FlightDeck', () => {
     await timed.close();
   });
 
+  it('keeps the request’s history: who asked, answered and decided what, with their words; POA’s moves too', async () => {
+    await raise('asha');
+    const id = 'RUN-TEST01';
+    expect((await call(app, 'POST', `/api/poa/requests/${id}/answer`, { token: token.asha!, body: { questionId: 'ASK-1', choices: ['R-002'], text: 'Invoices first' } })).status).toBe(200);
+    poa.planReady();
+    type View = { view: { history: { kind: string; actorName: string; decision: string; note: string; questionKind: string }[]; questions: { id: string; people: string[] }[] } };
+    const before = await call<View>(app, 'GET', `/api/poa/requests/${id}?fresh=1`, { token: token.asha! });
+    const plan = before.body.data!.view.questions.find((q) => q.id === 'Q-plan-v1')!;
+    expect(plan.people).toEqual(expect.arrayContaining(['ROHAN', 'FARAH']));
+    expect(plan.people).not.toContain('ASHA');                       // the asker never approves their own plan
+    expect(plan.people).not.toContain('SUPERADMIN');                 // may always, so not named while others may
+    const no = await call(app, 'POST', `/api/poa/requests/${id}/decide`, { token: token.farah!, body: { questionId: 'Q-plan-v1', decision: 'reject', note: 'Split payments out, mail me at a@b.com' } });
+    expect(no.status).toBe(200);
+    const after = await call<View>(app, 'GET', `/api/poa/requests/${id}?fresh=1`, { token: token.asha! });
+    const h = after.body.data!.view.history;
+    expect(h.map((e) => e.kind)).toEqual(['raised', 'answered', 'moved', 'decided']);
+    expect(h[0]).toMatchObject({ actorName: 'ASHA' });
+    expect(h[1]).toMatchObject({ actorName: 'ASHA', questionKind: 'scope', decision: 'Invoices', note: 'Invoices first' });
+    expect(h[2]).toMatchObject({ actorName: 'FlightDeck', decision: 'AWAITING_PLAN_APPROVAL' });
+    expect(h[3]).toMatchObject({ actorName: 'FARAH', questionKind: 'plan_approval', decision: 'reject' });
+    expect(h[3]!.note).toContain('Split payments out');
+    expect(h[3]!.note).not.toContain('a@b.com');                     // PII Shield: the cleaned words, as POA got them
+  });
+
+  it('tells the person who asked what others and POA did to their request, never their own steps or others’ requests', async () => {
+    await raise('asha');
+    const id = 'RUN-TEST01';
+    await call(app, 'POST', `/api/poa/requests/${id}/answer`, { token: token.asha!, body: { questionId: 'ASK-1', choices: ['R-001'] } });
+    poa.planReady();
+    await call(app, 'GET', `/api/poa/requests/${id}?fresh=1`, { token: token.asha! });
+    await call(app, 'POST', `/api/poa/requests/${id}/decide`, { token: token.rohan!, body: { questionId: 'Q-plan-v1', decision: 'approve', note: 'Go' } });
+    type Updates = { items: { kind: string; actorName: string; decision: string; title: string; requestId: string }[] };
+    const mine = await call<Updates>(app, 'GET', '/api/poa/updates', { token: token.asha! });
+    expect(mine.status).toBe(200);
+    expect(mine.body.data!.items.map((i) => `${i.kind}:${i.actorName}:${i.decision}`)).toEqual(['decided:ROHAN:approve', 'moved:FlightDeck:AWAITING_PLAN_APPROVAL']);
+    expect(mine.body.data!.items[0]).toMatchObject({ title: '[FlightDeck test] OMS', requestId: id });
+    expect((await call<Updates>(app, 'GET', '/api/poa/updates', { token: token.kabir! })).body.data!.items).toEqual([]);
+    const later = await call<Updates>(app, 'GET', `/api/poa/updates?since=${encodeURIComponent(new Date(Date.now() + 1000).toISOString())}`, { token: token.asha! });
+    expect(later.body.data!.items).toEqual([]);
+    expect((await call(app, 'GET', '/api/poa/updates?since=yesterday', { token: token.asha! })).status).toBe(400);
+  });
+
+  it('keeps who cancelled and why, for the person who asked', async () => {
+    await raise('asha');
+    expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/cancel', { token: token.rohan!, body: { reason: 'Duplicate of the OMS request' } })).status).toBe(200);
+    type Updates = { items: { kind: string; actorName: string; note: string }[] };
+    const u = await call<Updates>(app, 'GET', '/api/poa/updates', { token: token.asha! });
+    expect(u.body.data!.items[0]).toMatchObject({ kind: 'cancelled', actorName: 'ROHAN', note: 'Duplicate of the OMS request' });
+  });
+
   it('tells each seat what it may do', async () => {
     const me = await call<{ connected: boolean; can: { raise: boolean; seeAll: boolean }; rules: Record<string, { you: boolean }> }>(
       app, 'GET', '/api/poa/me', { token: token.farah! });

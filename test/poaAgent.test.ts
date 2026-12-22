@@ -189,7 +189,7 @@ describe('POA through its agent in Open WebUI', () => {
     // a call without FlightDeck's signature is not FlightDeck's call
     const unsigned = fakeOpenWebUI(() => ({ output: ran('decide', args, { accepted: true }), unsigned: true }));
     t += 60_000;
-    await expect(createPoaAgent(cfg, settings, unsigned.fetchImpl, noWait, () => t).run('decide', args)).rejects.toThrow(/changed what FlightDeck asked/);
+    await expect(createPoaAgent(cfg, settings, unsigned.fetchImpl, noWait, () => t).run('decide', args)).rejects.toThrow(/changed what it was asked/);
   });
 
   it('builds the signed text the same way as POA’s tool (fixed vector, also in POA’s test_openwebui_tool.py)', () => {
