@@ -54,6 +54,9 @@ class FakeAgent implements ArchAgentClient {
   approvals: UpstreamApproval[] = [];
   messages: string[] = [];
   failNextStart = false;
+  /** An agent that keeps the last sign-off on the run after writing a new version. */
+  keepApprovalOnRevise = false;
+  answersSent: (readonly UpstreamAnswer[])[] = [];
   private hold: Promise<void> | null = null;
   private release: (() => void) | null = null;
   private s = {
@@ -97,6 +100,7 @@ class FakeAgent implements ArchAgentClient {
   }
 
   async answers(_id: string, answers: readonly UpstreamAnswer[]) {
+    this.answersSent.push(answers);
     await this.turn();
     this.s.transcript.push({ type: 'answers', answers });
     const last = [...this.s.transcript].reverse().find((e) => e.type === 'questions');
@@ -115,12 +119,12 @@ class FakeAgent implements ArchAgentClient {
     await this.turn();
     this.s.transcript.push({ type: 'user', text }, { type: 'document', filename: doc(2).filename });
     this.s.document = doc(2);
-    this.s.approval = null;
+    if (!this.keepApprovalOnRevise) this.s.approval = null;
   }
 
   async approval(_id: string, d: UpstreamApproval) {
     this.approvals.push(d);
-    this.s.approval = { state: d.decision, decided_by: d.approver, role: d.role, comment: d.comment, document_version: 1 };
+    this.s.approval = { state: d.decision, decided_by: d.approver, role: d.role, comment: d.comment, document_version: this.s.transcript.filter((e) => e.type === 'document').length };
     this.s.transcript.push({ type: 'approval', ...this.s.approval });
   }
 }
@@ -228,9 +232,9 @@ describe('the Architecture Agent on FlightDeck', () => {
     const own = await get('kabir', id);
     expect(own.body.data?.can.decide).toBe(false);
     expect(own.body.data?.can.decideWhy).toMatch(/tech lead/);
-    expect((await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.kabir, body: { decision: 'approved' } })).status).toBe(403);
+    expect((await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.kabir, body: { decision: 'approved', docVersion: 1 } })).status).toBe(403);
 
-    expect((await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.farah, body: { decision: 'approved' } })).status).toBe(200);
+    expect((await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.farah, body: { decision: 'approved', docVersion: 1 } })).status).toBe(200);
     expect(agent.approvals[0]).toMatchObject({ decision: 'approved', approver: 'Farah', role: 'tech lead' });
     const list = await call<{ runs: { decision: string }[] }>(app, 'GET', '/api/architecture/runs', { token: tokens.kabir });
     expect(list.body.data?.runs[0]?.decision).toBe('approved');
@@ -244,15 +248,15 @@ describe('the Architecture Agent on FlightDeck', () => {
     await app.architectureTurns.settle();
     await answer('farah', id, [{ id: 'RB', selected: ['Write it'] }]);
     await app.architectureTurns.settle();
-    const d = await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.farah, body: { decision: 'approved' } });
+    const d = await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.farah, body: { decision: 'approved', docVersion: 1 } });
     expect(d.status).toBe(403);
     expect(d.body.error?.message).toMatch(/nobody approves their own work/);
   });
 
   it('sends asked-for changes to the agent, which writes a new version', async () => {
     const id = await toDocument();
-    expect((await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.rajiv, body: { decision: 'changes_requested' } })).status).toBe(400);
-    const d = await call<{ revising: boolean }>(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.rajiv, body: { decision: 'changes_requested', comment: 'Add a DR plan for exam day.' } });
+    expect((await call(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.rajiv, body: { decision: 'changes_requested', docVersion: 1 } })).status).toBe(400);
+    const d = await call<{ revising: boolean }>(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens.rajiv, body: { decision: 'changes_requested', comment: 'Add a DR plan for exam day.', docVersion: 1 } });
     expect(d.body.data?.revising).toBe(true);
     await app.architectureTurns.settle();
     expect(agent.messages[0]).toContain('Add a DR plan for exam day.');
@@ -275,6 +279,101 @@ describe('the Architecture Agent on FlightDeck', () => {
     await app.architectureTurns.settle();
     expect(agent.starts[1]?.request_id).toBe(agent.starts[0]?.request_id);
     expect((await get('kabir', id)).body.data?.run.status).toBe('awaiting_input');
+  });
+
+  const decide = (who: string, id: string, body: Record<string, unknown>) =>
+    call<{ decision: string; revising: boolean }>(app, 'POST', `/api/architecture/runs/${id}/decision`, { token: tokens[who], body });
+  const revise = (who: string, id: string, text: string) => call(app, 'POST', `/api/architecture/runs/${id}/revise`, { token: tokens[who], body: { text } });
+  /** Moves the run's claim back in time, as if its turn had gone out that long ago. */
+  const backdate = (id: string, minutes: number) =>
+    db.query(`UPDATE architecture_runs SET busy_since = now() - make_interval(mins => $2) WHERE id = $1`, [id, minutes]);
+
+  it('refuses a decision on a version the tech lead has not read', async () => {
+    const id = await toDocument();
+    expect((await get('farah', id)).body.data?.run.docVersion).toBe(1); // Farah opens v1
+    expect((await revise('kabir', id, 'Add a DR plan for exam day.')).status).toBe(202);
+    await app.architectureTurns.settle(); // the agent writes v2 meanwhile
+
+    const stale = await decide('farah', id, { decision: 'approved', docVersion: 1 });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error?.message).toMatch(/version 2/);
+    expect(agent.approvals).toHaveLength(0);
+    expect((await decide('farah', id, { decision: 'approved' })).status).toBe(400); // the version is required
+
+    expect((await decide('farah', id, { decision: 'approved', docVersion: 2 })).status).toBe(200);
+    expect(agent.approvals).toHaveLength(1);
+  });
+
+  it('never shows a sign-off on a version it was not given on', async () => {
+    const id = await toDocument();
+    expect((await decide('farah', id, { decision: 'approved', docVersion: 1 })).status).toBe(200);
+    agent.keepApprovalOnRevise = true; // the agent still reports the v1 sign-off after writing v2
+    await revise('kabir', id, 'Add a DR plan for exam day.');
+    await app.architectureTurns.settle();
+
+    const g = await get('farah', id);
+    expect(g.body.data?.session?.document?.version).toBe(2);
+    expect((g.body.data?.session as { approval?: unknown }).approval).toBeUndefined();
+    expect(g.body.data?.run.decision).toBeNull();
+    expect(g.body.data?.can.decide).toBe(true);
+    const list = await call<{ runs: { decision: string | null }[] }>(app, 'GET', '/api/architecture/runs', { token: tokens.farah });
+    expect(list.body.data?.runs[0]?.decision).toBeNull();
+  });
+
+  it('marks a start that never came back as failed after 7 minutes, so it can be tried again', async () => {
+    agent.holdNextTurn();
+    const id = (await start('kabir')).body.data!.run.id;
+    // The server restarts: a new process, with nothing in flight, finds the run claimed long ago.
+    const restarted = await testApp({ db, archAgent: agent });
+    await backdate(id, 6);
+    expect((await call<{ run: { status: string } }>(restarted, 'GET', `/api/architecture/runs/${id}`, { token: tokens.kabir })).body.data?.run.status).toBe('starting');
+    await backdate(id, 8);
+    const g = await call<{ run: { status: string; error?: string }; can: { retry: boolean } }>(restarted, 'GET', `/api/architecture/runs/${id}`, { token: tokens.kabir });
+    expect(g.body.data?.run.status).toBe('failed');
+    expect(g.body.data?.run.error).toMatch(/7 minutes/);
+    expect(g.body.data?.can.retry).toBe(true);
+    const list = await call<{ runs: { id: string; status: string }[] }>(restarted, 'GET', '/api/architecture/runs', { token: tokens.kabir });
+    expect(list.body.data?.runs.find((r) => r.id === id)?.status).toBe('failed');
+    agent.letGo();
+    await app.architectureTurns.settle();
+    await restarted.close();
+  });
+
+  it('marks a later turn that never came back as failed too, and follows the agent once it lands', async () => {
+    const id = (await start('kabir')).body.data!.run.id;
+    await app.architectureTurns.settle();
+    agent.holdNextTurn();
+    await answer('kabir', id, [{ id: 'B1', selected: ['Microservices'] }, { id: 'E2', selected: ['OTP'] }]);
+    const restarted = await testApp({ db, archAgent: agent });
+    await backdate(id, 8);
+    const list = await call<{ runs: { id: string; status: string }[] }>(restarted, 'GET', '/api/architecture/runs', { token: tokens.kabir });
+    expect(list.body.data?.runs.find((r) => r.id === id)?.status).toBe('failed');
+    agent.letGo();
+    await app.architectureTurns.settle();
+    // The turn did land at the agent after all: the run follows the agent again.
+    const g = await call<{ run: { status: string } }>(restarted, 'GET', `/api/architecture/runs/${id}`, { token: tokens.kabir });
+    expect(g.body.data?.run.status).toBe('awaiting_input');
+    await restarted.close();
+  });
+
+  it('keeps personal details out of own answers and sign-off comments', async () => {
+    const r = await start('kabir');
+    const id = r.body.data!.run.id;
+    await app.architectureTurns.settle();
+    expect((await answer('kabir', id, [{ id: 'B1', selected: [], other: 'Ask Priya at priya@tle.example or 9876543210' }, { id: 'E2', selected: ['OTP'] }])).status).toBe(202);
+    await app.architectureTurns.settle();
+    const other = agent.answersSent[0]?.find((a) => a.id === 'B1')?.other_text ?? '';
+    expect(other).toContain('Ask Priya');
+    expect(other).not.toContain('priya@tle.example');
+    expect(other).not.toContain('9876543210');
+
+    await answer('kabir', id, [{ id: 'RB', selected: ['Write it'] }]);
+    await app.architectureTurns.settle();
+    expect((await decide('farah', id, { decision: 'changes_requested', comment: 'Call me on 9876543210 about DR', docVersion: 1 })).status).toBe(200);
+    await app.architectureTurns.settle();
+    expect(agent.approvals[0]?.comment).toContain('about DR');
+    expect(agent.approvals[0]?.comment).not.toContain('9876543210');
+    expect(agent.messages[0]).not.toContain('9876543210');
   });
 
   it('says plainly when the agent is not connected', async () => {

@@ -10,11 +10,11 @@ import { auditFor, parseOr400, reasonOf, upstreamToHttp } from '../radar/routeHe
 import type { PublicUser } from '../users/usersRepo.js';
 import type { ArchAgentClient } from './archAgentClient.js';
 import {
-  claimTurn, countStartsToday, findRun, finishTurn, insertRun, listRuns, newRunId, setSession, syncState, toSummary, type ArchRunRow,
+  claimTurn, countStartsToday, failStale, findRun, finishTurn, insertRun, listRuns, newRunId, setSession, syncState, toSummary, type ArchRunRow,
 } from './archRepo.js';
 import {
   canDecideRole, canUse, checkAnswers, DECISIONS, MAX_BUILD, MAX_COMMENT, MAX_CONSTRAINTS, MAX_EXISTING, MAX_LINE, MAX_MESSAGE, MAX_OTHER,
-  MAX_STARTS_PER_DAY, MAX_TITLE, readSession, runStatus, STALE_TURN_MS, startBody, type ArchSession, type StartInput,
+  MAX_STARTS_PER_DAY, MAX_TITLE, readSession, runStatus, STALE_TURN_MS, STALE_TURN_REASON, startBody, type ArchSession, type StartInput,
 } from './archRules.js';
 
 /**
@@ -69,6 +69,8 @@ const MessageBody = z.object({ text: z.string().trim().min(3, 'Say what to chang
 const DecisionBody = z.object({
   decision: z.enum(DECISIONS as unknown as ['approved', 'changes_requested', 'rejected']),
   comment: z.string().trim().max(MAX_COMMENT).default(''),
+  /** The version the tech lead was reading: a decision never lands on a newer one they have not seen. */
+  docVersion: z.number().int().min(1),
 });
 
 const isBusy = (r: ArchRunRow, now: number): boolean => r.busy_since !== null && now - new Date(r.busy_since).getTime() < STALE_TURN_MS;
@@ -129,6 +131,17 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
     }
   };
 
+  /**
+   * A run claimed for a turn that never came back (the server restarted while it was out, or the call was
+   * lost) is marked failed once the 7-minute limit has passed, so Try again appears. Turns still out from
+   * this process are left alone.
+   */
+  const reap = async (run: ArchRunRow): Promise<ArchRunRow> => {
+    if (!run.busy_since || isBusy(run, Date.now()) || inFlight.has(run.id)) return run;
+    if (!(await failStale(db, run.id, STALE_TURN_MS, STALE_TURN_REASON))) return run;
+    return { ...run, busy_since: null, last_error: STALE_TURN_REASON, status: 'failed' };
+  };
+
   const claimOr409 = async (run: ArchRunRow): Promise<void> => {
     if (!(await claimTurn(db, run.id, STALE_TURN_MS))) throw new HttpError(409, 'busy', 'The agent is still working on this run. Wait for it to come back.');
   };
@@ -139,7 +152,7 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
   app.get('/api/architecture/runs', { preHandler: requireUse }, async (req) => {
     const u = userOf(req);
     const now = Date.now();
-    const rows = await listRuns(db);
+    const rows = await Promise.all((await listRuns(db)).map(reap));
     const used = await countStartsToday(db);
     return ok({
       configured: archAgent !== undefined,
@@ -151,7 +164,7 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
 
   app.get<{ Params: { id: string } }>('/api/architecture/runs/:id', { preHandler: requireUse }, async (req) => {
     const u = userOf(req);
-    const run = await runOr404(req.params.id);
+    const run = await reap(await runOr404(req.params.id));
     const busy = isBusy(run, Date.now());
     const { session, problem } = await readUpstream(run);
     const status = runStatus(session, { busy, started: run.session_id !== null, error: run.last_error });
@@ -215,7 +228,8 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
       if (!raw?.openRound) throw new HttpError(409, 'no_questions', 'No questions are open on this run. Reload it.');
       const checked = checkAnswers(raw.openRound, body.answers);
       if (!checked.ok) throw new HttpError(400, 'bad_answers', checked.problem);
-      answers = checked.answers;
+      // The PII Shield covers a person's own words under "Other" too.
+      answers = checked.answers.map((a) => ({ ...a, other_text: a.other_text ? cleanText(a.other_text).text : null }));
     } catch (e) {
       await finishTurn(db, run.id, null);
       throw e instanceof HttpError ? e : upstreamToHttp(e);
@@ -267,7 +281,10 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
   app.post<{ Params: { id: string } }>('/api/architecture/runs/:id/decision', turns, async (req) => {
     const client = need();
     const u = userOf(req);
-    const { decision, comment } = parseOr400(DecisionBody, req.body);
+    const body = parseOr400(DecisionBody, req.body);
+    const { decision, docVersion } = body;
+    // The comment goes to the agent (and its log): no personal details, like everything else sent.
+    const comment = cleanText(body.comment).text.trim();
     const run = await runOr404(req.params.id);
     const busy = isBusy(run, Date.now());
     const { session, problem } = await readUpstream(run);
@@ -275,6 +292,10 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
     const block = decideBlock(u, run, session, busy);
     if (block) throw new HttpError(403, 'forbidden', block);
     if (decision !== 'approved' && !comment) throw new HttpError(400, 'bad_request', 'Say what to change, or why not: the agent and the team read it.');
+    const current = session?.document?.version ?? 0;
+    if (docVersion !== current) {
+      throw new HttpError(409, 'newer_version', `The agent has written version ${current} since you opened version ${docVersion}. Read the new version before you decide.`);
+    }
     const sessionId = run.session_id;
     if (!sessionId) throw new HttpError(409, 'not_started', 'The agent has not started this run yet.');
     try {
@@ -283,8 +304,8 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
       await audit(req, { action: 'architecture.decision', outcome: 'error', detail: { run: run.id, decision, reason: reasonOf(e) } });
       throw upstreamToHttp(e);
     }
-    await syncState(db, run.id, { status: 'completed', docVersion: session?.document?.version ?? run.doc_version, decision });
-    await audit(req, { action: 'architecture.decision', outcome: 'ok', detail: { run: run.id, decision, documentVersion: session?.document?.version ?? null } });
+    await syncState(db, run.id, { status: 'completed', docVersion: current, decision });
+    await audit(req, { action: 'architecture.decision', outcome: 'ok', detail: { run: run.id, decision, documentVersion: current } });
     // Changes asked: the agent revises straight away, so the next version waits for the tech lead.
     let revising = false;
     if (decision === 'changes_requested' && (await claimTurn(db, run.id, STALE_TURN_MS))) {
