@@ -26,11 +26,23 @@ const parse = (s: string | null): unknown => {
   }
 };
 
+/**
+ * Open WebUI says "Model not found" both when the agent is missing and when the AI model behind it is gone
+ * (switched off, or no longer allowed for this key). It still lists the agent in the second case.
+ */
+class AgentNotFound extends UpstreamError {}
+
+const NOT_FOUND = {
+  agent: 'This agent is not in Open WebUI yet. Run npm run agents:sync on the server.',
+  model: 'This agent is in Open WebUI, but the AI model it runs on is not available. Ask an Open WebUI admin to switch the model back on, or pick another in radarAgents.json and run npm run agents:sync.',
+  unknown: 'Open WebUI could not find this agent or the AI model it runs on. Run npm run agents:check on the server.',
+} as const;
+
 function failure(status: number, body: unknown): UpstreamError {
   if (status === 401 || status === 403) return new UpstreamError('openwebui', 'Open WebUI refused FlightDeck’s key. Check OPENWEBUI_API_KEY on the server.', status);
   const detail = typeof body === 'object' && body !== null ? (body as { detail?: unknown }).detail : undefined;
   if (status === 404 || (typeof detail === 'string' && /not found/i.test(detail))) {
-    return new UpstreamError('openwebui', 'This agent is not in Open WebUI yet. Run npm run agents:sync on the server.', status);
+    return new AgentNotFound('openwebui', NOT_FOUND.unknown, status);
   }
   return new UpstreamError('openwebui', `Open WebUI answered with an error (HTTP ${status}).`, status);
 }
@@ -51,15 +63,28 @@ export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = f
     return body;
   }
 
+  async function fetchModels(): Promise<readonly string[]> {
+    const body = await call('/api/models', { headers: auth }, MODELS_TIMEOUT_MS);
+    const data = typeof body === 'object' && body !== null ? (body as { data?: unknown }).data : undefined;
+    const ids = Array.isArray(data) ? data.map((m) => (m as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string') : [];
+    cache = { at: now(), ids };
+    return ids;
+  }
+
+  const listModels = async (): Promise<readonly string[]> => (cache && now() - cache.at < MODELS_TTL_MS ? cache.ids : fetchModels());
+
+  /** Which of the two "not found" cases it is, from a fresh list: agents:sync may have run since the cached one. The general wording when the list does not answer either. */
+  async function explainNotFound(agent: string, e: AgentNotFound): Promise<UpstreamError> {
+    try {
+      const listed = (await fetchModels()).includes(agent);
+      return new UpstreamError('openwebui', listed ? NOT_FOUND.model : NOT_FOUND.agent, e.status);
+    } catch {
+      return e;
+    }
+  }
+
   return {
-    async listModels() {
-      if (cache && now() - cache.at < MODELS_TTL_MS) return cache.ids;
-      const body = await call('/api/models', { headers: auth }, MODELS_TIMEOUT_MS);
-      const data = typeof body === 'object' && body !== null ? (body as { data?: unknown }).data : undefined;
-      const ids = Array.isArray(data) ? data.map((m) => (m as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string') : [];
-      cache = { at: now(), ids };
-      return ids;
-    },
+    listModels,
     async chat(model, prompt) {
       const body = await call(
         '/api/chat/completions',
@@ -69,7 +94,9 @@ export function createOpenWebUIClient(cfg: OpenWebUIConfig, fetchImpl: Fetch = f
           body: JSON.stringify({ model, stream: false, messages: [{ role: 'user', content: prompt }] }),
         },
         CHAT_TIMEOUT_MS,
-      );
+      ).catch(async (e: unknown) => {
+        throw e instanceof AgentNotFound ? await explainNotFound(model, e) : e;
+      });
       const content = (body as { choices?: { message?: { content?: unknown } }[] } | null)?.choices?.[0]?.message?.content;
       if (typeof content !== 'string' || !content.trim()) throw new UpstreamError('openwebui', 'Open WebUI answered, but not with a chat reply.');
       return content;
