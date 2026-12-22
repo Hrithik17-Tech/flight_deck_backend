@@ -1,5 +1,6 @@
 import type { PublicUser } from '../users/usersRepo.js';
 import type { Role } from '../users/seats.js';
+import { DECIDE_ROLES } from '../architecture/archRules.js';
 
 /**
  * Who may do what with POA's requests. FlightDeck's app decides who sees which screen and button; the server
@@ -41,6 +42,10 @@ export interface DecisionRule {
   asker: boolean;
   /** Or anyone holding one of these. */
   anyOf: readonly PoaPermission[];
+  /** Or anyone in one of these seats (for decisions no permission describes). */
+  roles?: readonly Role[];
+  /** An approval: the person who asked may not take it on their own request (the super admin excepted). */
+  notAsker?: boolean;
 }
 
 const ABOUT_THE_REQUEST: DecisionRule = { who: 'The person who asked, or a product owner', asker: true, anyOf: ['gate.H1'] };
@@ -60,10 +65,11 @@ export const DECISION_RULES: Readonly<Record<string, DecisionRule>> = {
   deliverables: ABOUT_THE_REQUEST,
   agent_question: { who: 'The person who asked, a product owner or a tech lead', asker: true, anyOf: ['gate.H1', 'gate.H2.tech'] },
   // approvals: never the asker alone
-  plan_approval: { who: 'A product owner or a tech lead (H2)', asker: false, anyOf: ['gate.H2.business', 'gate.H2.tech'] },
-  arch_approval: { who: 'A tech lead or a manager', asker: false, anyOf: ['gate.H2.tech', 'level.L3'] },
-  jira_confirm: { who: 'A product owner or a tech lead', asker: false, anyOf: ['gate.H1', 'gate.H2.tech'] },
-  design_review: { who: 'A product owner (H2, business)', asker: false, anyOf: ['gate.H2.business'] },
+  plan_approval: { who: 'A product owner or a tech lead (H2), not the person who asked', asker: false, notAsker: true, anyOf: ['gate.H2.business', 'gate.H2.tech'] },
+  // the same people as the Architecture screen's sign-off (archRules DECIDE_ROLES): not a manager
+  arch_approval: { who: 'A tech lead or the Head of Technology, not the person who asked', asker: false, notAsker: true, anyOf: [], roles: DECIDE_ROLES },
+  jira_confirm: { who: 'A product owner or a tech lead, not the person who asked', asker: false, notAsker: true, anyOf: ['gate.H1', 'gate.H2.tech'] },
+  design_review: { who: 'A product owner (H2, business), not the person who asked', asker: false, notAsker: true, anyOf: ['gate.H2.business'] },
   blocked_task: { who: 'A developer or a tech lead', asker: false, anyOf: ['gate.H3', 'gate.H4'] },
   manual_verification: { who: 'QA, or the person who asked (H5)', asker: true, anyOf: ['gate.H5.qa'] },
   // testing with the Delulu Testing Agent on Open WebUI: QA takes it; the agent's own report closes it
@@ -79,8 +85,10 @@ export const ruleFor = (kind: string): DecisionRule => DECISION_RULES[kind] ?? U
 export function canDecide(user: PublicUser, kind: string, askerId: number | null): boolean {
   if (user.superAdmin) return true;
   const rule = ruleFor(kind);
-  if (rule.asker && askerId !== null && user.id === askerId) return true;
-  return rule.anyOf.some((p) => has(user, p));
+  const asked = askerId !== null && user.id === askerId;
+  if (rule.notAsker && asked) return false;
+  if (rule.asker && asked) return true;
+  return rule.anyOf.some((p) => has(user, p)) || (rule.roles?.includes(user.role) ?? false);
 }
 
 export const canRaise = (user: PublicUser): boolean => has(user, 'request.create');

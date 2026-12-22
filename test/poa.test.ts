@@ -3,7 +3,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { recentAudit } from '../src/audit/auditRepo.js';
 import type { Db } from '../src/db/db.js';
 import { PoaRefused, type PoaAgent, type ToolName } from '../src/poa/poaAgent.js';
-import { ROLE_PERMISSIONS } from '../src/poa/poaRules.js';
+import { canDecide, ROLE_PERMISSIONS } from '../src/poa/poaRules.js';
+import { safeLiveUrl, viewOf } from '../src/poa/poaRoutes.js';
+import type { PublicUser } from '../src/users/usersRepo.js';
 import type { Role } from '../src/users/seats.js';
 import { addUser, call, login, testApp, testDb } from './helpers.js';
 
@@ -74,6 +76,7 @@ const SEATS: { username: string; role: Role }[] = [
   { username: 'asha', role: 'requester' }, { username: 'arun', role: 'requester' }, { username: 'rohan', role: 'product_owner' },
   { username: 'kabir', role: 'developer' }, { username: 'farah', role: 'tech_lead' }, { username: 'vikram', role: 'manager' },
   { username: 'imran', role: 'security' }, { username: 'neha', role: 'finance' }, { username: 'superadmin', role: 'super_admin' },
+  { username: 'hari', role: 'head_of_tech' },
 ];
 const PASSWORD = 'a-long-test-password-1';
 const OMS = 'Build a secure, scalable Order Management System for internal operations: orders, inventory, payments.';
@@ -221,14 +224,65 @@ describe('requests to POA from FlightDeck', () => {
     expect(v.body.data?.view.status).toBe('HANDED_OFF');                                         // the write cleared the cache
   });
 
-  it('keeps unknown kinds of question for the super admin, and the architecture for tech leads and managers', async () => {
+  it('keeps unknown kinds of question for the super admin, and the architecture for the tech lead and the Head of Technology', async () => {
     await raise('asha');
     poa.team = [{ id: 'ASK-7', kind: 'something_new', question: '?', multi: false, allow_text: true, options: [{ id: 'yes', label: 'Yes' }], answered: null },
       { id: 'ASK-8', kind: 'arch_approval', question: 'Approve the architecture?', multi: false, allow_text: true, options: [{ id: 'approve', label: 'Approve' }], answered: null }];
     expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.rohan!, body: { questionId: 'ASK-7', choices: ['yes'] } })).status).toBe(403);
     expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.superadmin!, body: { questionId: 'ASK-7', choices: ['yes'] } })).status).toBe(200);
     expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.rohan!, body: { questionId: 'ASK-8', choices: ['approve'] } })).status).toBe(403);
-    expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.vikram!, body: { questionId: 'ASK-8', choices: ['approve'] } })).status).toBe(200);
+    expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.vikram!, body: { questionId: 'ASK-8', choices: ['approve'] } })).status).toBe(403);   // a manager: no
+    expect((await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.hari!, body: { questionId: 'ASK-8', choices: ['approve'] } })).status).toBe(200);     // Head of Technology
+  });
+
+  it('lets only the tech lead, the Head of Technology or the super admin approve the architecture, as the Architecture screen', () => {
+    const seat = (role: PublicUser['role'], id = 50): PublicUser => ({ id, username: role, displayName: role, role, personaId: null, superAdmin: role === 'super_admin' } as PublicUser);
+    const who = (['requester', 'product_owner', 'developer', 'tech_lead', 'qa', 'manager', 'head_of_tech', 'finance', 'admin', 'security', 'cloud', 'super_admin'] as const)
+      .filter((r) => canDecide(seat(r), 'arch_approval', 1));
+    expect(who).toEqual(['tech_lead', 'head_of_tech', 'super_admin']);
+  });
+
+  it('never lets the person who asked approve their own request (the super admin excepted)', async () => {
+    const seat = (role: PublicUser['role'], id: number): PublicUser => ({ id, username: role, displayName: role, role, personaId: null, superAdmin: role === 'super_admin' } as PublicUser);
+    for (const kind of ['plan_approval', 'arch_approval', 'jira_confirm', 'design_review']) {
+      for (const role of ['product_owner', 'tech_lead', 'head_of_tech'] as const) expect(canDecide(seat(role, 7), kind, 7)).toBe(false);
+      expect(canDecide(seat('super_admin', 7), kind, 7)).toBe(true);
+    }
+    expect(canDecide(seat('requester', 7), 'scope', 7)).toBe(true);              // questions about the request stay the asker's
+    // through the API: a product owner raises, then may not approve the plan; a tech lead may
+    await raise('rohan');
+    poa.planReady();
+    const approve = (who: string) => call(app, 'POST', '/api/poa/requests/RUN-TEST01/decide', { token: token[who]!, body: { questionId: 'Q-plan-v1', decision: 'approve' } });
+    const own = await approve('rohan');
+    expect(own.status).toBe(403);
+    expect(own.body.error?.message).toMatch(/not the person who asked/);
+    expect((await approve('farah')).status).toBe(200);
+  });
+
+  it('removes personal details from everything sent to POA: name, description, answers, notes and reasons', async () => {
+    const pii = 'Call me on 9876543210 or asha.menon@example.com, PAN ABCDE1234F, Aadhaar 1234 5678 9012';
+    await call(app, 'POST', '/api/poa/requests', { token: token.asha!, body: { title: 'Card for asha.menon@example.com', description: `Line one.\n${pii}` } });
+    const sent = poa.calls.find((c) => c.tool === 'submit_request')!.args;
+    expect(sent.title).toBe('Card for [email removed]');
+    expect(sent.description).toContain('Line one.\n');                                        // line breaks kept
+    for (const v of [sent.title, sent.description]) expect(v).not.toMatch(/9876543210|asha\.menon@|ABCDE1234F|1234 5678 9012/);
+    await call(app, 'POST', '/api/poa/requests/RUN-TEST01/answer', { token: token.asha!, body: { questionId: 'ASK-1', choices: [], text: pii } });
+    expect(poa.calls.find((c) => c.tool === 'answer_question')!.args.text).not.toMatch(/9876543210|@example/);
+    poa.planReady();
+    await call(app, 'POST', '/api/poa/requests/RUN-TEST01/decide', { token: token.farah!, body: { questionId: 'Q-plan-v1', decision: 'reject', note: pii } });
+    expect(poa.calls.find((c) => c.tool === 'decide')!.args.note).not.toMatch(/9876543210|@example/);
+    await call(app, 'POST', '/api/poa/requests/RUN-TEST01/cancel', { token: token.asha!, body: { reason: `Ask 9876543210` } });
+    expect(poa.calls.find((c) => c.tool === 'cancel_request')!.args.reason).toBe('Ask [number removed]');
+  });
+
+  it('passes on a live address only when it is a plain https:// link', () => {
+    expect(safeLiveUrl('https://oms.vercel.app/x?y=1')).toBe('https://oms.vercel.app/x?y=1');
+    for (const bad of ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'http://oms.example', 'data:text/html,hi', ' https://x.example', 'https://user:pw@x.example', 'https://', 'vbscript:x'])
+      expect(safeLiveUrl(bad)).toBe('');
+    const record = { requestId: 'RUN-TEST01', title: 't', askedBy: 1, askedByName: 'A', status: '', stage: '', summary: '', needsPeople: false, createdAt: '', seenAt: '' };
+    const user = { id: 1, username: 'a', displayName: 'A', role: 'requester', personaId: null, superAdmin: false } as PublicUser;
+    expect(viewOf({ pipeline: { live_url: 'javascript:alert(document.cookie)' } }, record, user, '').liveUrl).toBe('');
+    expect(viewOf({ pipeline: { live_url: 'https://oms.vercel.app' } }, record, user, '').liveUrl).toBe('https://oms.vercel.app/');
   });
 
   it('shows the Architecture agent’s questions as one round, for developers and tech leads, never its own page', async () => {

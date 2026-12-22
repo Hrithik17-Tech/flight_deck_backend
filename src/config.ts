@@ -52,7 +52,8 @@ export interface Config {
   /** The scheduler's key for POST /api/radar/automations/tick (GitHub Actions sends it). Unset: no scheduled runs. */
   radarCronToken?: string;
   /** POA's agent and its tool in Open WebUI (requests from FlightDeck go through them). Used when openWebUI is set. */
-  poaAgent: { model: string; toolId: string };
+  /** secret: signs each action for POA's tool; without it FlightDeck does not offer POA at all. */
+  poaAgent: { model: string; toolId: string; secret: string };
   architectureAgent?: ArchAgentConfig;
 }
 
@@ -89,6 +90,7 @@ const EnvSchema = z.object({
   PROJECT_MEMORY_KEY: optionalText,
   PROJECT_MEMORY_PROJECTS: z.string().trim().default('alumni'),
   POA_OPENWEBUI_MODEL: z.string().trim().regex(/^[A-Za-z0-9._:-]{1,80}$/, 'POA_OPENWEBUI_MODEL must be an Open WebUI model id, eg delulu-poa').default('delulu-poa'),
+  POA_ACTION_SECRET: z.string().trim().refine((v) => v === '' || v.length >= 32, 'POA_ACTION_SECRET must be at least 32 characters (eg openssl rand -hex 32).').default(''),
   POA_OPENWEBUI_TOOL: z.string().trim().regex(/^[A-Za-z0-9_]{1,80}$/, 'POA_OPENWEBUI_TOOL must be an Open WebUI tool id, eg delulu_poa').default('delulu_poa'),
   ARCH_AGENT_URL: optionalText,
   ARCH_AGENT_KEY: optionalText,
@@ -183,7 +185,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     ...(openWebUI ? { openWebUI } : {}),
     ...(projectMemory ? { projectMemory } : {}),
     ...(e.RADAR_CRON_TOKEN ? { radarCronToken: e.RADAR_CRON_TOKEN } : {}),
-    poaAgent: { model: e.POA_OPENWEBUI_MODEL, toolId: e.POA_OPENWEBUI_TOOL },
+    poaAgent: { model: e.POA_OPENWEBUI_MODEL, toolId: e.POA_OPENWEBUI_TOOL, secret: e.POA_ACTION_SECRET },
     ...(architectureAgent ? { architectureAgent } : {}),
   };
 }

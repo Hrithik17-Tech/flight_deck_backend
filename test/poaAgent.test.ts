@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { createPoaAgent, instructionFor, PoaRefused, resultText, toolResultOf } from '../src/poa/poaAgent.js';
 import { UpstreamError } from '../src/radar/upstream.js';
+import { canonicalAction, signAction } from '../src/poa/poaSignature.js';
 
 /**
  * A stand-in Open WebUI: opens chats, "runs" the completion by storing what the model did (the scenario), and
  * records every call, so the tests can check FlightDeck only trusts the exact tool run it asked for.
  */
-function fakeOpenWebUI(scenario: (prompt: string) => { output?: unknown[]; error?: unknown; never?: boolean }) {
+/** The exact arguments FlightDeck asked for, as its instruction shows them (third line). */
+const askedIn = (prompt: string): Record<string, string> => JSON.parse(prompt.split('\n')[2]!) as Record<string, string>;
+
+/**
+ * A model that copies FlightDeck's signature into its call, as the real one does (it is one of the exact arguments),
+ * unless the scenario says unsigned: then the call carries only the arguments the scenario gives.
+ */
+function fakeOpenWebUI(scenario: (prompt: string) => { output?: unknown[]; error?: unknown; never?: boolean; unsigned?: boolean }) {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   const chats = new Map<string, { reply: string; message: Record<string, unknown> }>();
   let n = 0;
@@ -23,8 +31,14 @@ function fakeOpenWebUI(scenario: (prompt: string) => { output?: unknown[]; error
     }
     if (path === '/chat/completions') {
       const chat = chats.get(body.chat_id)!;
-      const s = scenario(body.messages[0].content);
-      chat.message = s.never ? { done: false } : { done: !s.error, ...(s.error ? { error: s.error } : {}), output: s.output ?? [] };
+      const prompt = String(body.messages[0].content);
+      const s = scenario(prompt);
+      const sig = askedIn(prompt).signature;
+      const output = (s.output ?? []).map((i) => {
+        const item = i as { type?: string; arguments?: string };
+        return item.type === 'function_call' && !s.unsigned ? { ...item, arguments: JSON.stringify({ ...JSON.parse(item.arguments ?? '{}'), signature: sig }) } : i;
+      });
+      chat.message = s.never ? { done: false } : { done: !s.error, ...(s.error ? { error: s.error } : {}), output };
       return json({ status: true, task_ids: ['t'] });
     }
     const m = /^\/v1\/chats\/(.+)$/.exec(path);
@@ -50,7 +64,8 @@ const ran = (name: string, args: unknown, result: unknown, toolId = 'delulu_poa'
 ];
 
 const cfg = { base: 'https://owui.example', key: 'k' };
-const settings = { model: 'delulu-poa', toolId: 'delulu_poa' };
+const SECRET = 'flightdeck-test-secret-0123456789abcdef';
+const settings = { model: 'delulu-poa', toolId: 'delulu_poa', secret: SECRET };
 const noWait = async () => undefined;
 let clock = 0;
 const now = () => (clock += 1_000);
@@ -154,6 +169,35 @@ describe('POA through its agent in Open WebUI', () => {
     const fetchImpl = async () => new Response('{}', { status: 401 });
     await expect(createPoaAgent(cfg, settings, fetchImpl, noWait, now).run('request_overview', { request_id: 'RUN-AB12CD' }))
       .rejects.toThrow(/refused FlightDeck’s key/);
+  });
+
+  it('signs every action for exactly its tool and arguments, and refuses a call without that signature', async () => {
+    const args = { request_id: 'RUN-AB12CD', question_id: 'Q-plan-v1', decision: 'approve', note: '', for_person: 'Farah' };
+    const prompts: string[] = [];
+    const owui = fakeOpenWebUI((p) => {
+      prompts.push(p);
+      return { output: ran('decide', args, { accepted: true }) };
+    });
+    let t = 1_766_400_000_000;
+    await expect(createPoaAgent(cfg, settings, owui.fetchImpl, noWait, () => t).run('decide', args)).resolves.toEqual({ accepted: true });
+    const sent = askedIn(prompts[0]!);
+    expect(sent.signature).toBe(signAction(SECRET, 'decide', args, 1_766_400_000));
+    // the signature covers the tool and every argument: another action or another value needs another signature
+    expect(signAction(SECRET, 'cancel_request', args, 1_766_400_000)).not.toBe(sent.signature);
+    expect(signAction(SECRET, 'decide', { ...args, decision: 'reject' }, 1_766_400_000)).not.toBe(sent.signature);
+    expect(signAction('another-secret-0123456789abcdef0123', 'decide', args, 1_766_400_000)).not.toBe(sent.signature);
+    // a call without FlightDeck's signature is not FlightDeck's call
+    const unsigned = fakeOpenWebUI(() => ({ output: ran('decide', args, { accepted: true }), unsigned: true }));
+    t += 60_000;
+    await expect(createPoaAgent(cfg, settings, unsigned.fetchImpl, noWait, () => t).run('decide', args)).rejects.toThrow(/changed what FlightDeck asked/);
+  });
+
+  it('builds the signed text the same way as POA’s tool (fixed vector, also in POA’s test_openwebui_tool.py)', () => {
+    const args = { request_id: 'RUN-AB12CD', question_id: 'Q-plan-v1', decision: 'approve', note: 'Looks right — ok ✓', for_person: 'Farah Khan', empty: '' };
+    expect(canonicalAction('decide', { ...args, signature: 'ignored' }, 1_766_400_000).split('\n').slice(0, 3)).toEqual([
+      'decide', '1766400000', 'decision=74e21680eac7385ca408cb01878465fd693b37e58eb0c0c32663a2d8f15d8136',
+    ]);
+    expect(signAction(SECRET, 'decide', args, 1_766_400_000)).toBe('1766400000.af5b466f2545daebc1be5c4e301a0aa91169b1cef92dcd4604448ed0dbb75316');
   });
 
   it('reads a tool result in either form, and never trusts the model’s prose', () => {

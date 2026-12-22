@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { OpenWebUIConfig } from '../config.js';
 import { isTimeout, readCapped, UpstreamError, type Fetch } from '../radar/upstream.js';
+import { SIGNATURE_ARG, signAction } from './poaSignature.js';
 
 /**
  * POA through Open WebUI. POA's agent lives in TLE's Open WebUI (model `delulu-poa`) with its tool
@@ -24,6 +25,8 @@ export interface PoaAgentSettings {
   model: string;
   /** Its tool's id in Open WebUI. */
   toolId: string;
+  /** Shared with the tool (valve flightdeck_secret): every action is signed with it. */
+  secret: string;
 }
 
 export interface PoaAgent {
@@ -182,8 +185,10 @@ export function createPoaAgent(
   return {
     async run(tool, args) {
       for (let attempt = 1; ; attempt += 1) {
+        // signed for exactly this tool and these arguments: the tool refuses any other call from FlightDeck's account
+        const signed = { ...args, [SIGNATURE_ARG]: signAction(settings.secret, tool, args, Math.floor(now() / 1000)) };
         try {
-          return await runOnce(tool, args);
+          return await runOnce(tool, signed);
         } catch (e) {
           if (!(e instanceof NotRun) || attempt >= MAX_TRIES) throw e;
         }

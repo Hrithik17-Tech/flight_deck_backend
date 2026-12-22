@@ -6,6 +6,8 @@ import { userOf } from '../auth/guard.js';
 import type { Db } from '../db/db.js';
 import { HttpError, ok } from '../http/envelope.js';
 import { auditFor, parseOr400 } from '../radar/routeHelpers.js';
+import { cleanText } from '../radar/contextRules.js';
+import { cleanField } from '../radar/memoryRules.js';
 import { UpstreamError } from '../radar/upstream.js';
 import type { PublicUser } from '../users/usersRepo.js';
 import { PoaRefused, type PoaAgent, type ToolName } from './poaAgent.js';
@@ -30,6 +32,19 @@ const RID = z.string().regex(/^RUN-[A-Z0-9]{4,16}$/, 'That is not a POA request 
 const QID = z.string().regex(/^[A-Za-z0-9._@:-]{1,120}$/, 'That is not a question id.');
 const OPTION = z.string().regex(/^[A-Za-z0-9._:-]{1,60}$/, 'That is not an option id.');
 const words = (max: number) => z.string().trim().max(max, `Keep it under ${max} characters.`);
+/** Free text for POA, line breaks kept, without email addresses, phone numbers, Aadhaar or PAN (cleanText). */
+const cleanWords = (s: string): string => cleanText(s).text;
+
+/** A live address is shown as a link, so only a plain https:// address passes (never javascript: and the like). */
+export function safeLiveUrl(raw: string): string {
+  if (!/^https:\/\//i.test(raw)) return '';
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : '';
+  } catch {
+    return '';
+  }
+}
 
 const RaiseBody = z.object({
   title: z.string().trim().min(3, 'Give the request a short name (3+ characters).').max(200, 'Keep the name under 200 characters.'),
@@ -140,7 +155,7 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     stage: str(pipeline.stage),
     summary: str(pipeline.summary),
     error: typeof req.error === 'string' ? req.error : req.error ? str(obj(req.error).message ?? JSON.stringify(req.error)) : '',
-    liveUrl: str(pipeline.live_url),
+    liveUrl: safeLiveUrl(str(pipeline.live_url)),
     costUsd: typeof pipeline.poa_ai_cost_usd === 'number' ? pipeline.poa_ai_cost_usd : 0,
     problems: arr(pipeline.open_problems),
     agents,
@@ -248,7 +263,8 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
       await audit(req, { action: 'poa.raise', outcome: 'refused', detail: { why: 'no request.create' } });
       throw new HttpError(403, 'forbidden', 'Your seat cannot raise requests (it needs “Raise a request”).');
     }
-    const body = parseOr400(RaiseBody, req.body);
+    const parsed = parseOr400(RaiseBody, req.body);
+    const body = { title: cleanField(parsed.title), description: cleanWords(parsed.description) };
     // The same person sending the same request again (eg after a timeout) gets the request POA already started,
     // never a second one: POA keys requests by this.
     const key = `flightdeck-${createHash('sha256').update(`${user.id}
@@ -291,7 +307,8 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
 
   app.post('/api/poa/requests/:id/answer', writes, async (req) => {
     const { id } = parseOr400(Params, req.params);
-    const body = parseOr400(AnswerBody, req.body);
+    const parsed = parseOr400(AnswerBody, req.body);
+    const body = { ...parsed, text: cleanWords(parsed.text) };
     const { user, record } = await recordFor(req, id);
     return exclusive(id, async () => {
       const q = await questionFor(id, body.questionId, user, record);
@@ -316,7 +333,8 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
 
   app.post('/api/poa/requests/:id/decide', writes, async (req) => {
     const { id } = parseOr400(Params, req.params);
-    const body = parseOr400(DecideBody, req.body);
+    const parsed = parseOr400(DecideBody, req.body);
+    const body = { ...parsed, note: cleanWords(parsed.note) };
     const { user, record } = await recordFor(req, id);
     return exclusive(id, async () => {
       const q = await questionFor(id, body.questionId, user, record);
@@ -338,7 +356,8 @@ ${body.description}`).digest('hex').slice(0, 40)}`;
 
   app.post('/api/poa/requests/:id/cancel', writes, async (req) => {
     const { id } = parseOr400(Params, req.params);
-    const body = parseOr400(CancelBody, req.body);
+    const parsed = parseOr400(CancelBody, req.body);
+    const body = { reason: cleanField(parsed.reason) };
     const { user, record } = await recordFor(req, id);
     if (!canCancel(user, record.askedBy)) {
       await audit(req, { action: 'poa.cancel', outcome: 'refused', detail: { requestId: id } });
