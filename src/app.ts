@@ -2,6 +2,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import { registerAccessRoutes } from './access/routes.js';
 import { registerAdminRoutes } from './admin/routes.js';
 import { registerPeopleRoutes } from './hr/routes.js';
 import type { ArchAgentClient } from './architecture/archAgentClient.js';
@@ -106,6 +107,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   const guards = makeGuards(db);
   registerAuthRoutes(app, { db, config, guards });
   registerAdminRoutes(app, { db, guards });
+  registerAccessRoutes(app, { db, guards });
   app.decorate('peopleSync', registerPeopleRoutes(app, {
     db,
     guards,

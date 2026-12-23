@@ -3,7 +3,7 @@ import type { UserRow } from '../users/usersRepo.js';
 
 /** Sign-in sessions, found by the SHA-256 of the browser's token. */
 
-export interface SessionUser extends Pick<UserRow, 'id' | 'username' | 'display_name' | 'role' | 'persona_id'> {
+export interface SessionUser extends Pick<UserRow, 'id' | 'username' | 'display_name' | 'role' | 'persona_id' | 'must_change_password'> {
   expires_at: Date;
 }
 
@@ -25,7 +25,7 @@ export async function createSession(
 /** The account behind a live session: not expired, not signed out, account still active. */
 export async function findSessionUser(db: Queryable, tokenHash: string): Promise<SessionUser | null> {
   const { rows } = await db.query<SessionUser>(
-    `SELECT u.id, u.username, u.display_name, u.role, u.persona_id, s.expires_at
+    `SELECT u.id, u.username, u.display_name, u.role, u.persona_id, u.must_change_password, s.expires_at
        FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW(3) AND u.active AND u.role IS NOT NULL AND u.password_hash IS NOT NULL`,
     [tokenHash],

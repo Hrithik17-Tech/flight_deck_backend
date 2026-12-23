@@ -14,6 +14,7 @@ export interface UserRow {
   /** Worked out by the database against its own clock. */
   locked: boolean;
   locked_until: Date | null;
+  must_change_password: boolean;
 }
 
 /** What the API ever says about an account. Never the hash. */
@@ -24,9 +25,11 @@ export interface PublicUser {
   role: Role;
   personaId: string | null;
   superAdmin: boolean;
+  /** Signed in with a one-time password from the super admin: must choose their own before anything else. */
+  mustChangePassword: boolean;
 }
 
-export function toPublicUser(row: Pick<UserRow, 'id' | 'username' | 'display_name' | 'role' | 'persona_id'>): PublicUser {
+export function toPublicUser(row: Pick<UserRow, 'id' | 'username' | 'display_name' | 'role' | 'persona_id'> & { must_change_password?: boolean | number }): PublicUser {
   return {
     id: row.id,
     username: row.username,
@@ -34,17 +37,18 @@ export function toPublicUser(row: Pick<UserRow, 'id' | 'username' | 'display_nam
     role: row.role,
     personaId: row.persona_id,
     superAdmin: row.role === SUPER_ADMIN,
+    mustChangePassword: Boolean(row.must_change_password),
   };
 }
 
 /** A sign-in account (a seat or the super admin), as against a person synced from ZingHR. */
 export const IS_ACCOUNT = 'role IS NOT NULL AND password_hash IS NOT NULL';
 
-const USER_COLUMNS = `id, username, display_name, role, persona_id, password_hash, active, locked_until,
+const USER_COLUMNS = `id, username, display_name, role, persona_id, password_hash, active, locked_until, must_change_password,
   (locked_until IS NOT NULL AND locked_until > NOW(3)) AS locked`;
 
 /** MySQL answers a comparison as 1 or 0: read it as true or false. */
-const asUser = (r: UserRow): UserRow => ({ ...r, locked: Boolean(r.locked) });
+const asUser = (r: UserRow): UserRow => ({ ...r, locked: Boolean(r.locked), must_change_password: Boolean(r.must_change_password) });
 
 export async function findUserByUsername(db: Queryable, username: string): Promise<UserRow | null> {
   // Sign-in accounts only: a person synced from ZingHR has no role and no password, and is never found here.
@@ -138,7 +142,7 @@ export async function setPassword(db: Queryable, username: string, passwordHash:
   const id = rows[0]?.id;
   if (id === undefined) return null;
   await db.query(
-    'UPDATE users SET password_hash = $2, password_changed_at = NOW(3), failed_logins = 0, last_failed_at = NULL, locked_until = NULL, updated_at = NOW(3) WHERE id = $1',
+    'UPDATE users SET password_hash = $2, must_change_password = FALSE, password_changed_at = NOW(3), failed_logins = 0, last_failed_at = NULL, locked_until = NULL, updated_at = NOW(3) WHERE id = $1',
     [id, passwordHash],
   );
   return id;

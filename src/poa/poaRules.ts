@@ -76,6 +76,9 @@ export const DECISION_RULES: Readonly<Record<string, DecisionRule>> = {
   test_task: { who: 'QA (H5) or a tech lead', asker: false, anyOf: ['gate.H5.qa', 'gate.H2.tech'] },
   // the Architecture agent's questions (through Open WebUI): the developers who know the code, or a tech lead
   arch_question: { who: 'A developer or a tech lead', asker: false, anyOf: ['gate.H3', 'gate.H4', 'gate.H2.tech'] },
+  // the Visualization Agent's mockups: the person who asked approves the screens, or says what to change
+  ui_review: { who: 'The person who asked', asker: true, anyOf: [] },
+  ui_failed: { who: 'The person who asked or a tech lead', asker: true, anyOf: ['gate.H2.tech'] },
 };
 
 const UNKNOWN_KIND: DecisionRule = { who: 'The super admin', asker: false, anyOf: [] };

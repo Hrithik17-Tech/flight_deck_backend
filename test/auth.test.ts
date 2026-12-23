@@ -31,7 +31,8 @@ describe('sign-in', () => {
     expect(r.status).toBe(200);
     expect(r.body.data?.token).toMatch(/^fd_[A-Za-z0-9_-]{43}$/);
     expect(Date.parse(r.body.data?.expiresAt ?? '')).toBeGreaterThan(Date.now() + 11 * 3_600_000);
-    expect(r.body.data?.user).toEqual({ id: expect.any(Number), username: 'kabir', displayName: 'Kabir Rao', role: 'developer', personaId: 'kabir', superAdmin: false });
+    expect(r.body.data?.user).toEqual({ id: expect.any(Number), username: 'kabir', displayName: 'Kabir Rao', role: 'developer', personaId: 'kabir', superAdmin: false, mustChangePassword: false });
+    expect((r.body.data as { screens?: unknown } | undefined)?.screens).toEqual({});
     expect(JSON.stringify(r.body)).not.toContain('scrypt');
   });
 

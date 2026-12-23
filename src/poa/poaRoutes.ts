@@ -126,6 +126,27 @@ function roundOf(c: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+/** A mockup link from POA: https, POA's own signed /v1/mockups/ path, nothing else. */
+export function mockupUrl(raw: string): string {
+  const u = safeLiveUrl(raw);
+  try {
+    return u && /^\/v1\/mockups\/[^/]+\/[A-Za-z0-9_-]{8,64}$/.test(new URL(u).pathname) ? u : '';
+  } catch {
+    return '';
+  }
+}
+
+/** The mockups of a UI review (the Visualization Agent's screens), and nothing else POA might add. */
+export function mockupsOf(c: Record<string, unknown>): Record<string, unknown> {
+  return {
+    version: typeof c.version === 'number' ? c.version : 1,
+    notes: say(str(c.notes)).slice(0, 1000),
+    images: arr(c.images).map(obj).slice(0, 20).map((i) => ({
+      id: str(i.id), screen: str(i.screen).slice(0, 120), file: str(i.file).slice(0, 120), url: mockupUrl(str(i.url)),
+    })),
+  };
+}
+
 /** One thing a person is waiting on, as the "Waiting for you" lists show it. */
 export interface PoaWaitingItem {
   requestId: string;
@@ -142,7 +163,7 @@ type Person = { id: number; displayName: string; role: string };
 
 /** Who may decide one kind of question on this request, by name. The super admin may always, so is named only when no one else may. */
 export function peopleFor(kind: string, askedBy: number | null, people: readonly Person[]): string[] {
-  const may = people.filter((p) => canDecide({ id: p.id, username: '', displayName: p.displayName, role: p.role as PublicUser['role'], personaId: null, superAdmin: p.role === 'super_admin' }, kind, askedBy));
+  const may = people.filter((p) => canDecide({ id: p.id, username: '', displayName: p.displayName, role: p.role as PublicUser['role'], personaId: null, superAdmin: p.role === 'super_admin', mustChangePassword: false }, kind, askedBy));
   const named = may.filter((p) => p.role !== 'super_admin');
   return (named.length ? named : may).map((p) => p.displayName).slice(0, 12);
 }
@@ -164,7 +185,7 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     multi: q.multi === true,
     allowText: q.allow_text === true,
     // an Architecture agent question carries its round, so the page shows the round together, as the agent asked it
-    context: str(q.kind) === 'arch_question' ? roundOf(obj(q.context)) : {},
+    context: str(q.kind) === 'arch_question' ? roundOf(obj(q.context)) : str(q.kind) === 'ui_review' ? mockupsOf(obj(q.context)) : {},
     who: ruleFor(str(q.kind)).who,
     canAnswer: decide(str(q.kind)),
     people: peopleFor(str(q.kind), record.askedBy, people),
@@ -227,6 +248,9 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
   const audit = auditFor(db);
   const signedIn = { preHandler: guards.requireUser };
   const writes = { preHandler: guards.requireUser, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } };
+  // Listing and raising requests is the Requests screen; answering and deciding also come from Approvals.
+  const requestsScreen = { preHandler: guards.requireScreen('requests') };
+  const raises = { ...writes, preHandler: guards.requireScreen('requests') };
   const cache = new Map<string, { at: number; raw: unknown }>();
   /** Requests with a write still out (one at a time each), and how many calls are out overall. */
   const busy = new Set<string>();
@@ -352,12 +376,12 @@ export function registerPoaRoutes(app: FastifyInstance, deps: PoaDeps): void {
     });
   });
 
-  app.get('/api/poa/requests', signedIn, async (req) => {
+  app.get('/api/poa/requests', requestsScreen, async (req) => {
     const user = userOf(req);
     return ok({ requests: await listPoaRequests(db, canSeeAll(user) ? null : user.id) });
   });
 
-  app.post('/api/poa/requests', writes, async (req) => {
+  app.post('/api/poa/requests', raises, async (req) => {
     const user = userOf(req);
     if (!canRaise(user)) {
       await audit(req, { action: 'poa.raise', outcome: 'refused', detail: { why: 'no request.create' } });

@@ -95,7 +95,7 @@ export function registerArchitectureRoutes(app: FastifyInstance, deps: Architect
   };
 
   const requireUse = async (req: FastifyRequest, reply: Parameters<Guards['requireUser']>[1]): Promise<void> => {
-    await guards.requireUser(req, reply);
+    await guards.requireScreen('architecture')(req, reply);
     if (!canUse(userOf(req))) throw new HttpError(403, 'forbidden', 'The Architecture Agent is for developers, tech leads, the Head of Technology and the pipeline owner.');
   };
 

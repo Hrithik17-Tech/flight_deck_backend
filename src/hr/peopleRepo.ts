@@ -71,7 +71,7 @@ export async function syncPeople(db: Db, people: readonly HrPerson[]): Promise<S
       const counts: SyncCounts = { added: 0, updated: 0, unchanged: 0, notActive: 0, skipped: 0 };
       const codes = people.map((p) => p.employeeCode);
       const { rows } = codes.length
-        ? await tx.query<Record<string, unknown>>(`SELECT id, employee_code, role, ${FIELDS.join(', ')} FROM users WHERE employee_code IN ($1) FOR UPDATE`, [codes])
+        ? await tx.query<Record<string, unknown>>(`SELECT id, employee_code, role, active, ${FIELDS.join(', ')} FROM users WHERE employee_code IN ($1) FOR UPDATE`, [codes])
         : { rows: [] };
       const here = new Map(rows.map((r) => [key(String(r.employee_code)), r]));
       const newcomers = people.filter((p) => !here.has(key(p.employeeCode)) && p.employmentStatus === ACTIVE);
@@ -90,15 +90,22 @@ export async function syncPeople(db: Db, people: readonly HrPerson[]): Promise<S
           continue;
         }
         const next = valuesOf(p);
-        if (r.role !== null || FIELDS.every((f, i) => (r[f] ?? null) === next[i])) {
-          counts.unchanged++; // the same details, or a sign-in account: left alone
+        // Someone the super admin gave sign-in keeps their role and password; their HR details still update, and
+        // leaving TLE (no longer Active) switches their sign-in off and signs them out. Nothing switches it back on.
+        const account = r.role !== null;
+        const leaving = account && Boolean(r.active) && p.employmentStatus !== ACTIVE;
+        if (!leaving && FIELDS.every((f, i) => (r[f] ?? null) === next[i])) {
+          counts.unchanged++;
           continue;
         }
         await tx.query(
-          `UPDATE users SET ${FIELDS.map((f, i) => `${f} = $${i + 2}`).join(', ')}, active = $${FIELDS.length + 2}, hr_synced_at = NOW(3), updated_at = NOW(3)
-            WHERE id = $1 AND role IS NULL`,
+          `UPDATE users SET ${FIELDS.map((f, i) => `${f} = $${i + 2}`).join(', ')},
+                  active = CASE WHEN role IS NULL THEN $${FIELDS.length + 2} ELSE (active AND $${FIELDS.length + 2}) END,
+                  hr_synced_at = NOW(3), updated_at = NOW(3)
+            WHERE id = $1`,
           [r.id, ...next, p.employmentStatus === ACTIVE],
         );
+        if (leaving) await tx.query('UPDATE sessions SET revoked_at = NOW(3) WHERE user_id = $1 AND revoked_at IS NULL', [r.id]);
         counts.updated++;
       }
 

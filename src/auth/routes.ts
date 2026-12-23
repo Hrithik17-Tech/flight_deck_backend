@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { screenRulesFor } from '../access/accessRepo.js';
+import type { ScreenId } from '../access/screens.js';
 import { writeAudit } from '../audit/auditRepo.js';
 import type { Config } from '../config.js';
 import type { Db } from '../db/db.js';
@@ -28,6 +30,8 @@ export interface LoginResult {
   token: string;
   expiresAt: string;
   user: PublicUser;
+  /** What the super admin opened (true) or closed (false) for this person; other screens follow the app's rules. */
+  screens: Partial<Record<ScreenId, boolean>>;
 }
 
 const WRONG = 'Wrong username or password.';
@@ -101,7 +105,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config:
       throttle.clear(key);
       purgeOldSessions(db).catch((err: unknown) => req.log.warn({ err }, 'session purge failed'));
       await audit(req, { action: 'auth.login', outcome: 'ok', userId: user.id, username: user.username });
-      const result: LoginResult = { token, expiresAt: expiresAt.toISOString(), user: toPublicUser(user) };
+      const pub = toPublicUser(user);
+      const result: LoginResult = { token, expiresAt: expiresAt.toISOString(), user: pub, screens: pub.superAdmin ? {} : await screenRulesFor(db, pub) };
       return ok(result);
     },
   );
@@ -111,7 +116,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config:
 
   app.post(
     '/api/auth/password',
-    { preHandler: guards.requireUser, config: { rateLimit: { max: config.loginRatePerMinute, timeWindow: '1 minute' } } },
+    { preHandler: guards.requireSession, config: { rateLimit: { max: config.loginRatePerMinute, timeWindow: '1 minute' } } },
     async (req) => {
       const user = userOf(req);
       const parsed = ChangeBody.safeParse(req.body);
@@ -142,11 +147,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; config:
     },
   );
 
-  app.get('/api/auth/me', { preHandler: guards.requireUser }, async (req) =>
-    ok({ user: userOf(req), expiresAt: req.sessionExpiresAt?.toISOString() ?? null }),
-  );
+  app.get('/api/auth/me', { preHandler: guards.requireSession }, async (req) => {
+    const user = userOf(req);
+    return ok({ user, expiresAt: req.sessionExpiresAt?.toISOString() ?? null, screens: user.superAdmin ? {} : await screenRulesFor(db, user) });
+  });
 
-  app.post('/api/auth/logout', { preHandler: guards.requireUser }, async (req) => {
+  app.post('/api/auth/logout', { preHandler: guards.requireSession }, async (req) => {
     const user = userOf(req);
     if (req.sessionTokenHash) await revokeSession(db, req.sessionTokenHash);
     await audit(req, { action: 'auth.logout', outcome: 'ok', userId: user.id, username: user.username });

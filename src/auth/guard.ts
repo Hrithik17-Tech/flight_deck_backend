@@ -1,4 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { screenRulesFor } from '../access/accessRepo.js';
+import type { ScreenId } from '../access/screens.js';
 import type { Db } from '../db/db.js';
 import { HttpError } from '../http/envelope.js';
 import { toPublicUser, type PublicUser } from '../users/usersRepo.js';
@@ -18,13 +20,21 @@ declare module 'fastify' {
 export type PreHandler = (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
 export interface Guards {
+  /** Signed in, and not waiting to replace a one-time password. */
   requireUser: PreHandler;
+  /** Signed in, even with a one-time password still to replace: only for me, sign-out and changing the password. */
+  requireSession: PreHandler;
   requireSuperAdmin: PreHandler;
+  /**
+   * requireUser, and the super admin has not closed this screen to the person or their role. Closing only takes
+   * away: opening a screen never gives someone actions their role does not allow.
+   */
+  requireScreen: (screen: ScreenId) => PreHandler;
 }
 
 /** The server decides who may do what. The app hiding a screen is a convenience, never the security. */
 export function makeGuards(db: Db): Guards {
-  const requireUser: PreHandler = async (req) => {
+  const requireSession: PreHandler = async (req) => {
     const token = bearerToken(req.headers.authorization);
     if (!token) throw new HttpError(401, 'unauthenticated', 'Sign in first.');
     const tokenHash = hashToken(token);
@@ -35,12 +45,28 @@ export function makeGuards(db: Db): Guards {
     req.sessionExpiresAt = new Date(row.expires_at);
   };
 
+  const requireUser: PreHandler = async (req, reply) => {
+    await requireSession(req, reply);
+    if (req.user?.mustChangePassword) {
+      throw new HttpError(403, 'password_change_required', 'Choose your own password first: you signed in with a one-time password.');
+    }
+  };
+
+  const requireScreen = (screen: ScreenId): PreHandler => async (req, reply) => {
+    await requireUser(req, reply);
+    const user = userOf(req);
+    if (user.superAdmin) return;
+    if ((await screenRulesFor(db, user))[screen] === false) {
+      throw new HttpError(403, 'screen_closed', 'The super admin has closed this screen to you.');
+    }
+  };
+
   const requireSuperAdmin: PreHandler = async (req, reply) => {
     await requireUser(req, reply);
     if (!req.user?.superAdmin) throw new HttpError(403, 'forbidden', 'Only the super admin can do this.');
   };
 
-  return { requireUser, requireSuperAdmin };
+  return { requireUser, requireSession, requireSuperAdmin, requireScreen };
 }
 
 /** The signed-in account. Only call after requireUser has run. */
