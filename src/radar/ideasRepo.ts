@@ -1,7 +1,7 @@
-import type { Queryable } from '../db/db.js';
+import { isDuplicateKey, type Queryable } from '../db/db.js';
 import type { Confidence, IdeaKind, Risk, Scout, Stage } from './ideaRules.js';
 
-/** Idea cards and their history in Postgres. Values always go in params, never into the SQL text. */
+/** Idea cards and their history in MySQL. Values always go in params, never into the SQL text. */
 
 export interface ScoreInputs {
   extraEnrolmentsPerMonth: number;
@@ -125,9 +125,9 @@ export function toIdea(r: IdeaRow): RadarIdea {
     scout: r.scout,
     stage: r.stage,
     parked: r.parked,
-    signals: [...r.signals],
-    watches: [...r.watches],
-    otherSources: [...r.other_sources],
+    signals: [...(r.signals ?? [])],
+    watches: [...(r.watches ?? [])],
+    otherSources: [...(r.other_sources ?? [])],
     ...(r.needs_outside_decision ? { needsOutsideDecision: r.needs_outside_decision } : {}),
     ...(r.needs_finance_line ? { needsFinanceLine: r.needs_finance_line } : {}),
     ...(r.window_closes ? { windowCloses: iso(r.window_closes) } : {}),
@@ -175,7 +175,7 @@ export async function insertEvent(
   e: { ideaId: string; action: IdeaEventAction; fromStage?: Stage; toStage?: Stage; detail?: Record<string, unknown>; actor: Actor | null },
 ): Promise<void> {
   await db.query(
-    'INSERT INTO radar_idea_events (idea_id, action, from_stage, to_stage, detail, user_id, username) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)',
+    'INSERT INTO radar_idea_events (idea_id, action, from_stage, to_stage, detail, user_id, username) VALUES ($1, $2, $3, $4, $5, $6, $7)',
     [e.ideaId, e.action, e.fromStage ?? null, e.toStage ?? null, JSON.stringify(e.detail ?? {}), e.actor?.id ?? null, e.actor?.username ?? 'schedule'],
   );
 }
@@ -186,21 +186,22 @@ export async function insertEvent(
  */
 export async function insertIdea(db: Queryable, n: NewIdea, actor: Actor | null): Promise<RadarIdea | null> {
   const origin = n.originRun ? 'agent' : 'person';
-  const { rows } = await db.query<IdeaRow>(
-    `INSERT INTO radar_ideas (id, title, plain, kind, scout, signals, watches, other_sources, needs_outside_decision,
-       needs_finance_line, window_closes, created_by, origin, origin_run)
-     VALUES ($1, $2, $3, $4, $5, $6::text[], $7::text[], $8::text[], $9, $10, $11::timestamptz, $12, $13, $14)
-     ON CONFLICT (id) DO NOTHING
-     RETURNING ${COLUMNS}`,
-    [
-      n.id, n.title, n.plain, n.kind, n.scout, [...n.signals], [...n.watches], [...n.otherSources], n.needsOutsideDecision ?? null,
-      n.needsFinanceLine ?? null, n.windowCloses ?? null, actor?.id ?? null, origin, n.originRun ?? null,
-    ],
-  );
-  const row = rows[0];
-  if (!row) return null;
-  await insertEvent(db, { ideaId: row.id, action: 'created', toStage: 'spotted', ...(n.originRun ? { detail: { by: 'agent', run: n.originRun } } : {}), actor });
-  return toIdea(row);
+  try {
+    await db.query(
+      `INSERT INTO radar_ideas (id, title, plain, kind, scout, signals, watches, other_sources, needs_outside_decision,
+         needs_finance_line, window_closes, created_by, origin, origin_run)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      [
+        n.id, n.title, n.plain, n.kind, n.scout, JSON.stringify([...n.signals]), JSON.stringify([...n.watches]), JSON.stringify([...n.otherSources]),
+        n.needsOutsideDecision ?? null, n.needsFinanceLine ?? null, n.windowCloses ? new Date(n.windowCloses) : null, actor?.id ?? null, origin, n.originRun ?? null,
+      ],
+    );
+  } catch (err) {
+    if (isDuplicateKey(err)) return null; // the id is taken
+    throw err;
+  }
+  await insertEvent(db, { ideaId: n.id, action: 'created', toStage: 'spotted', ...(n.originRun ? { detail: { by: 'agent', run: n.originRun } } : {}), actor });
+  return findIdea(db, n.id);
 }
 
 /** Removes a card; its runs and history go with it, and signals that fed it are kept, unlinked. */
@@ -212,7 +213,7 @@ export async function deleteIdea(db: Queryable, id: string): Promise<void> {
 export async function rememberRejected(db: Queryable, key: string, title: string, actor: Actor): Promise<void> {
   if (!key) return;
   await db.query(
-    'INSERT INTO radar_rejected_cards (title_key, title, rejected_by) VALUES ($1, $2, $3) ON CONFLICT (title_key) DO NOTHING',
+    'INSERT INTO radar_rejected_cards (title_key, title, rejected_by) VALUES ($1, $2, $3) ON DUPLICATE KEY UPDATE title_key = title_key',
     [key.slice(0, 200), title.slice(0, 120), actor.id],
   );
 }
@@ -223,38 +224,38 @@ export async function rejectedTitles(db: Queryable, limit = 100): Promise<string
 }
 
 export async function updateStage(db: Queryable, id: string, stage: Stage): Promise<RadarIdea> {
-  const { rows } = await db.query<IdeaRow>(
-    `UPDATE radar_ideas SET stage = $2, parked = FALSE, version = version + 1, updated_at = now() WHERE id = $1 RETURNING ${COLUMNS}`,
+  await db.query(
+    `UPDATE radar_ideas SET stage = $2, parked = FALSE, version = version + 1, updated_at = NOW(3) WHERE id = $1`,
     [id, stage],
   );
-  return toIdea(rows[0] as IdeaRow);
+  return (await findIdea(db, id)) as RadarIdea;
 }
 
 export async function updateParked(db: Queryable, id: string, parked: boolean): Promise<RadarIdea> {
-  const { rows } = await db.query<IdeaRow>(
-    `UPDATE radar_ideas SET parked = $2, version = version + 1, updated_at = now() WHERE id = $1 RETURNING ${COLUMNS}`,
+  await db.query(
+    `UPDATE radar_ideas SET parked = $2, version = version + 1, updated_at = NOW(3) WHERE id = $1`,
     [id, parked],
   );
-  return toIdea(rows[0] as IdeaRow);
+  return (await findIdea(db, id)) as RadarIdea;
 }
 
 /** New score inputs set by a person: no longer a sample, and a spotted card becomes scored. */
 export async function updateScore(db: Queryable, id: string, s: ScoreInputs): Promise<RadarIdea> {
-  const { rows } = await db.query<IdeaRow>(
+  await db.query(
     `UPDATE radar_ideas SET
        extra_enrolments_per_month = $2, hours_saved_per_month = $3, confidence = $4, risk = $5,
        build_people_days = $6, run_cost_per_year = $7, weeks_to_proof = $8,
        sample = FALSE, stage = CASE WHEN stage = 'spotted' THEN 'scored' ELSE stage END,
-       version = version + 1, updated_at = now()
-     WHERE id = $1 RETURNING ${COLUMNS}`,
+       version = version + 1, updated_at = NOW(3)
+     WHERE id = $1`,
     [id, s.extraEnrolmentsPerMonth, s.hoursSavedPerMonth, s.confidence, s.risk, s.buildPeopleDays, s.runCostPerYear, s.weeksToProof],
   );
-  return toIdea(rows[0] as IdeaRow);
+  return (await findIdea(db, id)) as RadarIdea;
 }
 
 export async function listEvents(db: Queryable, ideaId: string, limit = 50): Promise<RadarIdeaEvent[]> {
   const { rows } = await db.query<EventRow>(
-    'SELECT id, idea_id, action, from_stage, to_stage, detail, username, at FROM radar_idea_events WHERE idea_id = $1 ORDER BY id DESC LIMIT $2',
+    'SELECT id, idea_id, action, from_stage, to_stage, detail, username, `at` FROM radar_idea_events WHERE idea_id = $1 ORDER BY id DESC LIMIT $2',
     [ideaId, limit],
   );
   return rows.map(toEvent);

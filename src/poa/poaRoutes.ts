@@ -147,6 +147,9 @@ export function peopleFor(kind: string, askedBy: number | null, people: readonly
   return (named.length ? named : may).map((p) => p.displayName).slice(0, 12);
 }
 
+/** POA's own words, as FlightDeck shows them: people use FlightDeck, so POA is named FlightDeck on screen. */
+export const say = (s: string): string => s.replace(/\bPOA[’']s\b/g, 'FlightDeck’s').replace(/\bPOA\b/g, 'FlightDeck');
+
 export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetchedAt: string, history: PoaEvent[] = [], people: readonly Person[] = []): PoaView {
   const o = obj(raw);
   const pipeline = obj(o.pipeline);
@@ -156,8 +159,8 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     id: str(q.id),
     source: 'team',
     kind: str(q.kind),
-    prompt: str(q.question),
-    options: arr(q.options).map(obj).map((x) => ({ id: str(x.id), label: str(x.label) || str(x.id), detail: str(x.detail), suggested: x.suggested === true })),
+    prompt: say(str(q.question)),
+    options: arr(q.options).map(obj).map((x) => ({ id: str(x.id), label: say(str(x.label) || str(x.id)), detail: say(str(x.detail)), suggested: x.suggested === true })),
     multi: q.multi === true,
     allowText: q.allow_text === true,
     // an Architecture agent question carries its round, so the page shows the round together, as the agent asked it
@@ -170,7 +173,7 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
     id: str(q.id),
     source: 'gate',
     kind: str(q.kind),
-    prompt: str(q.prompt),
+    prompt: say(str(q.prompt)),
     options: arr(q.options).map((x) => ({ id: str(x), label: str(x), detail: '', suggested: false })),
     multi: false,
     allowText: true,
@@ -181,7 +184,7 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
   }));
   const agents = Object.entries(obj(pipeline.agents)).map(([agent, v]) => {
     const a = obj(v);
-    return { agent, state: str(a.state), message: str(a.message), task: str(a.task) };
+    return { agent, state: str(a.state), message: say(str(a.message)), task: str(a.task) };
   });
   // a request POA has only just started may not report a status yet: the one it gave when raised stands
   const status = str(pipeline.status) || str(req.status) || record.status;
@@ -189,9 +192,9 @@ export function viewOf(raw: unknown, record: PoaRequest, user: PublicUser, fetch
   return {
     request: record,
     status,
-    stage: str(pipeline.stage) || record.stage,
-    summary: str(pipeline.summary) || record.summary,
-    error: typeof req.error === 'string' ? req.error : req.error ? str(obj(req.error).message ?? JSON.stringify(req.error)) : '',
+    stage: say(str(pipeline.stage) || record.stage),
+    summary: say(str(pipeline.summary) || record.summary),
+    error: say(typeof req.error === 'string' ? req.error : req.error ? str(obj(req.error).message ?? JSON.stringify(req.error)) : ''),
     liveUrl: safeLiveUrl(str(pipeline.live_url)),
     costUsd: typeof pipeline.poa_ai_cost_usd === 'number' ? pipeline.poa_ai_cost_usd : 0,
     problems: arr(pipeline.open_problems),

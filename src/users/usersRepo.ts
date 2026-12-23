@@ -11,7 +11,7 @@ export interface UserRow {
   persona_id: string | null;
   password_hash: string;
   active: boolean;
-  /** Worked out by Postgres against its own clock. */
+  /** Worked out by the database against its own clock. */
   locked: boolean;
   locked_until: Date | null;
 }
@@ -37,60 +37,68 @@ export function toPublicUser(row: Pick<UserRow, 'id' | 'username' | 'display_nam
   };
 }
 
+/** A sign-in account (a seat or the super admin), as against a person synced from ZingHR. */
+export const IS_ACCOUNT = 'role IS NOT NULL AND password_hash IS NOT NULL';
+
 const USER_COLUMNS = `id, username, display_name, role, persona_id, password_hash, active, locked_until,
-  (locked_until IS NOT NULL AND locked_until > now()) AS locked`;
+  (locked_until IS NOT NULL AND locked_until > NOW(3)) AS locked`;
+
+/** MySQL answers a comparison as 1 or 0: read it as true or false. */
+const asUser = (r: UserRow): UserRow => ({ ...r, locked: Boolean(r.locked) });
 
 export async function findUserByUsername(db: Queryable, username: string): Promise<UserRow | null> {
-  const { rows } = await db.query<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE username = $1`, [username]);
-  return rows[0] ?? null;
+  // Sign-in accounts only: a person synced from ZingHR has no role and no password, and is never found here.
+  const { rows } = await db.query<UserRow>(`SELECT ${USER_COLUMNS} FROM users WHERE username = $1 AND ${IS_ACCOUNT}`, [username]);
+  return rows[0] ? asUser(rows[0]) : null;
 }
 
-const WINDOW = "($3::bigint * interval '1 millisecond')";
+/** NOW(3) less the milliseconds in parameter n. */
+const MS_AGO = (n: number): string => `DATE_SUB(NOW(3), INTERVAL $${n} * 1000 MICROSECOND)`;
 
 /**
  * Books one sign-in attempt before the password is checked, in one atomic UPDATE, so guesses sent
  * in parallel cannot slip past the limit. Failures older than windowMs no longer count. False when
- * the account is locked or its attempts are used up.
+ * the account is locked or its attempts are used up. (MySQL sets columns left to right: failed_logins
+ * reads last_failed_at before it is moved on.)
  */
 export async function reserveLoginAttempt(db: Queryable, id: number, maxFailures: number, windowMs: number): Promise<boolean> {
-  const stale = `(last_failed_at IS NULL OR last_failed_at < now() - ${WINDOW})`;
-  const { rows } = await db.query<{ id: number }>(
+  const stale = `(last_failed_at IS NULL OR last_failed_at < ${MS_AGO(3)})`;
+  const { affectedRows } = await db.query(
     `UPDATE users SET
        failed_logins  = CASE WHEN ${stale} THEN 1 ELSE failed_logins + 1 END,
-       last_failed_at = now(),
-       updated_at     = now()
+       last_failed_at = NOW(3),
+       updated_at     = NOW(3)
      WHERE id = $1
-       AND (locked_until IS NULL OR locked_until <= now())
-       AND (failed_logins < $2 OR ${stale})
-     RETURNING id`,
+       AND (locked_until IS NULL OR locked_until <= NOW(3))
+       AND (failed_logins < $2 OR ${stale})`,
     [id, maxFailures, windowMs],
   );
-  return rows.length > 0;
+  return affectedRows > 0;
 }
 
-/** The booked attempt had a wrong password. At the limit the account locks for lockMs and the count starts again. */
 /** The stored hash for one active account, to check its current password. */
 export async function findPasswordHash(db: Queryable, id: number): Promise<string | null> {
-  const { rows } = await db.query<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = $1 AND active', [id]);
+  const { rows } = await db.query<{ password_hash: string }>(`SELECT password_hash FROM users WHERE id = $1 AND active AND ${IS_ACCOUNT}`, [id]);
   return rows[0]?.password_hash ?? null;
 }
 
+/** The booked attempt had a wrong password. At the limit the account locks for lockMs and the count starts again. */
 export async function recordFailedLogin(db: Queryable, id: number, maxFailures: number, lockMs: number): Promise<{ locked: boolean }> {
-  const { rows } = await db.query<{ locked: boolean }>(
+  await db.query(
     `UPDATE users SET
-       locked_until  = CASE WHEN failed_logins >= $2 THEN now() + ($3::bigint * interval '1 millisecond') ELSE locked_until END,
+       locked_until  = CASE WHEN failed_logins >= $2 THEN DATE_ADD(NOW(3), INTERVAL $3 * 1000 MICROSECOND) ELSE locked_until END,
        failed_logins = CASE WHEN failed_logins >= $2 THEN 0 ELSE failed_logins END,
-       updated_at    = now()
-     WHERE id = $1
-     RETURNING (locked_until IS NOT NULL AND locked_until > now()) AS locked`,
+       updated_at    = NOW(3)
+     WHERE id = $1`,
     [id, maxFailures, lockMs],
   );
-  return { locked: rows[0]?.locked ?? false };
+  const { rows } = await db.query<{ locked: number }>('SELECT (locked_until IS NOT NULL AND locked_until > NOW(3)) AS locked FROM users WHERE id = $1', [id]);
+  return { locked: Boolean(rows[0]?.locked) };
 }
 
 export async function recordSuccessfulLogin(db: Queryable, id: number): Promise<void> {
   await db.query(
-    'UPDATE users SET failed_logins = 0, last_failed_at = NULL, locked_until = NULL, last_login_at = now(), updated_at = now() WHERE id = $1',
+    'UPDATE users SET failed_logins = 0, last_failed_at = NULL, locked_until = NULL, last_login_at = NOW(3), updated_at = NOW(3) WHERE id = $1',
     [id],
   );
 }
@@ -105,35 +113,35 @@ export async function upsertSeatAccount(
   passwordHash: string,
   resetPassword: boolean,
 ): Promise<{ id: number; outcome: 'created' | 'updated' }> {
-  const { rows } = await db.query<{ id: number; created: boolean }>(
-    `INSERT INTO users (username, display_name, role, persona_id, password_hash)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (username) DO UPDATE SET
-       display_name        = EXCLUDED.display_name,
-       role                = EXCLUDED.role,
-       persona_id          = EXCLUDED.persona_id,
-       password_hash       = CASE WHEN $6::boolean THEN EXCLUDED.password_hash ELSE users.password_hash END,
-       password_changed_at = CASE WHEN $6::boolean THEN now() ELSE users.password_changed_at END,
-       failed_logins       = CASE WHEN $6::boolean THEN 0 ELSE users.failed_logins END,
-       last_failed_at      = CASE WHEN $6::boolean THEN NULL ELSE users.last_failed_at END,
-       locked_until        = CASE WHEN $6::boolean THEN NULL ELSE users.locked_until END,
-       updated_at          = now()
-     RETURNING id, (xmax = 0) AS created`,
-    [account.username, account.displayName, account.role, account.personaId, passwordHash, resetPassword],
+  const { rows } = await db.query<{ id: number }>('SELECT id FROM users WHERE username = $1 FOR UPDATE', [account.username]);
+  const found = rows[0];
+  if (!found) {
+    const { insertId } = await db.query(
+      'INSERT INTO users (username, display_name, role, persona_id, password_hash) VALUES ($1, $2, $3, $4, $5)',
+      [account.username, account.displayName, account.role, account.personaId, passwordHash],
+    );
+    return { id: insertId, outcome: 'created' };
+  }
+  await db.query(
+    resetPassword
+      ? `UPDATE users SET display_name = $2, role = $3, persona_id = $4, password_hash = $5, password_changed_at = NOW(3),
+           failed_logins = 0, last_failed_at = NULL, locked_until = NULL, updated_at = NOW(3) WHERE id = $1`
+      : 'UPDATE users SET display_name = $2, role = $3, persona_id = $4, updated_at = NOW(3) WHERE id = $1',
+    [found.id, account.displayName, account.role, account.personaId, ...(resetPassword ? [passwordHash] : [])],
   );
-  const row = rows[0];
-  if (!row) throw new Error(`Account ${account.username} was not saved.`);
-  return { id: row.id, outcome: row.created ? 'created' : 'updated' };
+  return { id: found.id, outcome: 'updated' };
 }
 
 /** New password for one account; clears its lock. Returns the account id, or null if there is no such account. */
 export async function setPassword(db: Queryable, username: string, passwordHash: string): Promise<number | null> {
-  const { rows } = await db.query<{ id: number }>(
-    `UPDATE users SET password_hash = $2, password_changed_at = now(), failed_logins = 0, last_failed_at = NULL, locked_until = NULL, updated_at = now()
-     WHERE username = $1 RETURNING id`,
-    [username, passwordHash],
+  const { rows } = await db.query<{ id: number }>(`SELECT id FROM users WHERE username = $1 AND ${IS_ACCOUNT}`, [username]);
+  const id = rows[0]?.id;
+  if (id === undefined) return null;
+  await db.query(
+    'UPDATE users SET password_hash = $2, password_changed_at = NOW(3), failed_logins = 0, last_failed_at = NULL, locked_until = NULL, updated_at = NOW(3) WHERE id = $1',
+    [id, passwordHash],
   );
-  return rows[0]?.id ?? null;
+  return id;
 }
 
 export interface AccountSummary extends PublicUser {
@@ -142,22 +150,22 @@ export interface AccountSummary extends PublicUser {
   lastLoginAt: string | null;
 }
 
-/** Every account, for the super admin. No hashes. */
+/** Every sign-in account, for the super admin. No hashes. People synced from ZingHR are listed by listPeople. */
 export async function listAccounts(db: Queryable): Promise<AccountSummary[]> {
   const { rows } = await db.query<Pick<UserRow, 'id' | 'username' | 'display_name' | 'role' | 'persona_id' | 'active' | 'locked'> & { last_login_at: Date | null }>(
     `SELECT id, username, display_name, role, persona_id, active, last_login_at,
-            (locked_until IS NOT NULL AND locked_until > now()) AS locked
-       FROM users ORDER BY id`,
+            (locked_until IS NOT NULL AND locked_until > NOW(3)) AS locked
+       FROM users WHERE ${IS_ACCOUNT} ORDER BY id`,
   );
   return rows.map((r) => ({
     ...toPublicUser(r),
     active: r.active,
-    locked: r.locked,
+    locked: Boolean(r.locked),
     lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null,
   }));
 }
 
 export async function countUsers(db: Queryable): Promise<number> {
-  const { rows } = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM users');
-  return rows[0]?.n ?? 0;
+  const { rows } = await db.query<{ n: number }>(`SELECT COUNT(*) AS n FROM users WHERE ${IS_ACCOUNT}`);
+  return Number(rows[0]?.n ?? 0);
 }

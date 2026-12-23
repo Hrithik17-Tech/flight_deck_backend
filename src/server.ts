@@ -1,7 +1,7 @@
 import { buildApp } from './app.js';
 import { createArchAgentClient } from './architecture/archAgentClient.js';
 import { ConfigError, loadConfig, loadDotEnv } from './config.js';
-import { createPgDb } from './db/db.js';
+import { createMysqlDb } from './db/db.js';
 import { migrate } from './db/migrate.js';
 import { createOpenWebUIClient } from './radar/openWebUI.js';
 import { createPoaAgent } from './poa/poaAgent.js';
@@ -13,10 +13,11 @@ async function main(): Promise<void> {
   loadDotEnv();
   const config = loadConfig(process.env);
   let app: Awaited<ReturnType<typeof buildApp>> | undefined;
-  const db = createPgDb({
-    connectionString: config.databaseUrl,
+  const db = createMysqlDb({
+    url: config.databaseUrl,
     max: config.poolMax,
-    onError: (err) => app?.log.warn({ err }, 'idle database client dropped'),
+    ssl: config.databaseSsl,
+    onError: (err) => app?.log.warn({ err }, 'a database connection could not be set up'),
   });
 
   const result = await migrate(db);

@@ -161,7 +161,7 @@ describe('the live Radar’s card-building automations', () => {
     expect(b.signals[0]?.builtFrom).toBe(true);
     const rejected = await db.query<{ title: string }>('SELECT title FROM radar_rejected_cards');
     expect(rejected.rows.map((r) => r.title)).toEqual(['Skill mission bid kit']);
-    const left = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM radar_idea_events WHERE idea_id = $1', [card.id]);
+    const left = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM radar_idea_events WHERE idea_id = $1', [card.id]);
     expect(left.rows[0]?.n).toBe(0);
     expect((await recentAudit(db, 5)).find((a) => a.action === 'radar.idea_deleted')?.detail).toMatchObject({ idea: card.id, title: 'Skill mission bid kit', origin: 'agent' });
     expect((await call(app, 'POST', `/api/radar/ideas/${card.id}/delete`, { token: boss, body: { version: 1 } })).status).toBe(404);
@@ -176,7 +176,7 @@ describe('the scheduler on a fresh day', () => {
     const app = await testApp({ db, config: testConfig({ radarCronToken: CRON }), openWebUI: fakeOpenWebUI(seen, { next: '{"cards":[{"title":"Mentor booking","kind":"gap"}]}' }), projectMemory: memory });
     const boss = await login(app, 'superadmin', PW);
     // Tested yesterday (as far as today's cap knows): mark it tested and on, with no run today.
-    await db.query("UPDATE radar_automations SET tested_at = now() - interval '2 days', enabled = TRUE WHERE id = 'inside_cards'");
+    await db.query("UPDATE radar_automations SET tested_at = NOW(3) - INTERVAL 2 DAY, enabled = TRUE WHERE id = 'inside_cards'");
     const tick = await call<{ started: string[] }>(app, 'POST', '/api/radar/automations/tick', { token: CRON });
     expect(tick.body.data?.started).toEqual(['inside_cards']);
     await app.radarAutomations.idle();

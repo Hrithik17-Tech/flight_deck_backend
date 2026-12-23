@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
+import { sslFor, type DbSsl } from './db/db.js';
+import type { ZingHrConfig } from './hr/zinghr.js';
 
 /**
  * Every setting comes from the environment (Render's dashboard in production, .env on a laptop).
@@ -34,7 +36,9 @@ export interface Config {
   trustProxyHops: number;
   /** A header a trusted proxy always sets to the visitor's address (Render: cf-connecting-ip). */
   clientIpHeader?: string;
+  /** mysql://user:password@host:3306/database (FlightDeck's tables live in empower). */
   databaseUrl: string;
+  databaseSsl: DbSsl;
   poolMax: number;
   corsOrigins: readonly string[];
   sessionTtlMs: number;
@@ -55,6 +59,8 @@ export interface Config {
   /** secret: signs each action for POA's tool; without it FlightDeck does not offer POA at all. */
   poaAgent: { model: string; toolId: string; secret: string };
   architectureAgent?: ArchAgentConfig;
+  /** ZingHR, TLE's HR system, for the super admin's people sync. Unset: the Sync button says it is not connected. */
+  zinghr?: ZingHrConfig;
 }
 
 export class ConfigError extends Error {
@@ -66,7 +72,7 @@ const MINUTE_MS = 60_000;
 const PROJECT_NAME = /^[a-z0-9_]{1,64}$/;
 
 const optionalText = z.string().trim().default('');
-const DATABASE_URL_MISSING = 'DATABASE_URL is required (Neon: Dashboard → Connect → connection string).';
+const DATABASE_URL_MISSING = 'DATABASE_URL is required: mysql://user:password@host:3306/empower (URL-encode the password).';
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -74,7 +80,8 @@ const EnvSchema = z.object({
   HOST: z.string().trim().min(1).default('0.0.0.0'),
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
   CLIENT_IP_HEADER: z.string().trim().toLowerCase().regex(/^([a-z0-9-]{1,64})?$/, 'CLIENT_IP_HEADER must be a header name, eg cf-connecting-ip').default(''),
-  DATABASE_URL: z.string({ error: DATABASE_URL_MISSING }).trim().min(1, DATABASE_URL_MISSING),
+  DATABASE_URL: z.string({ error: DATABASE_URL_MISSING }).trim().min(1, DATABASE_URL_MISSING).refine((v) => v.startsWith('mysql://'), 'DATABASE_URL must be a MySQL address: mysql://user:password@host:3306/empower'),
+  DATABASE_SSL: z.enum(['', 'off', 'rds', 'require']).default(''),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
   CORS_ORIGINS: optionalText,
   SESSION_TTL_HOURS: z.coerce.number().min(1).max(24 * 30).default(12),
@@ -94,6 +101,9 @@ const EnvSchema = z.object({
   POA_OPENWEBUI_TOOL: z.string().trim().regex(/^[A-Za-z0-9_]{1,80}$/, 'POA_OPENWEBUI_TOOL must be an Open WebUI tool id, eg delulu_poa').default('delulu_poa'),
   ARCH_AGENT_URL: optionalText,
   ARCH_AGENT_KEY: optionalText,
+  ZINGHR_URL: z.string().trim().default('https://portal.zinghr.com/2015/route/EmployeeDetails/GetEmployeeDetails'),
+  ZINGHR_SUBSCRIPTION: z.string().trim().default('Teamlease'),
+  ZINGHR_TOKEN: optionalText,
   RADAR_CRON_TOKEN: z.string().trim().refine((v) => v === '' || v.length >= 32, 'RADAR_CRON_TOKEN must be at least 32 characters (eg openssl rand -hex 32).').default(''),
 });
 
@@ -141,6 +151,13 @@ function archAgentOf(e: Env): ArchAgentConfig | undefined {
   return { base: e.ARCH_AGENT_URL.replace(/\/+$/, ''), key: e.ARCH_AGENT_KEY };
 }
 
+function zinghrOf(e: Env): ZingHrConfig | undefined {
+  if (!e.ZINGHR_TOKEN) return undefined;
+  if (!isHttps(e.ZINGHR_URL)) throw new ConfigError('ZINGHR_URL must be an https:// address.');
+  if (!e.ZINGHR_SUBSCRIPTION) throw new ConfigError('ZINGHR_SUBSCRIPTION is missing while ZINGHR_TOKEN is set (eg Teamlease).');
+  return { url: e.ZINGHR_URL, subscription: e.ZINGHR_SUBSCRIPTION, token: e.ZINGHR_TOKEN };
+}
+
 function projectMemoryOf(e: Env): ProjectMemoryConfig | undefined {
   if (!e.PROJECT_MEMORY_URL && !e.PROJECT_MEMORY_KEY) return undefined;
   if (!isHttps(e.PROJECT_MEMORY_URL)) throw new ConfigError('PROJECT_MEMORY_URL must be an https:// address.');
@@ -167,6 +184,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const openWebUI = openWebUIOf(e);
   const projectMemory = projectMemoryOf(e);
   const architectureAgent = archAgentOf(e);
+  const zinghr = zinghrOf(e);
   return {
     env: e.NODE_ENV,
     port: e.PORT,
@@ -174,6 +192,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     trustProxyHops: e.TRUST_PROXY_HOPS,
     ...(e.CLIENT_IP_HEADER ? { clientIpHeader: e.CLIENT_IP_HEADER } : {}),
     databaseUrl: e.DATABASE_URL,
+    databaseSsl: sslFor(e.DATABASE_URL, e.DATABASE_SSL),
     poolMax: e.DATABASE_POOL_MAX,
     corsOrigins: parseOrigins(e.CORS_ORIGINS),
     sessionTtlMs: e.SESSION_TTL_HOURS * HOUR_MS,
@@ -188,6 +207,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     ...(e.RADAR_CRON_TOKEN ? { radarCronToken: e.RADAR_CRON_TOKEN } : {}),
     poaAgent: { model: e.POA_OPENWEBUI_MODEL, toolId: e.POA_OPENWEBUI_TOOL, secret: e.POA_ACTION_SECRET },
     ...(architectureAgent ? { architectureAgent } : {}),
+    ...(zinghr ? { zinghr } : {}),
   };
 }
 
@@ -199,6 +219,6 @@ export function loadDotEnv(file = '.env'): void {
 /** For the database commands, which need nothing but the connection string. */
 export function requireDatabaseUrl(env: Readonly<Record<string, string | undefined>>): string {
   const url = (env.DATABASE_URL ?? '').trim();
-  if (!url) throw new ConfigError('DATABASE_URL is required. Put the Neon connection string in .env or the environment.');
+  if (!url) throw new ConfigError('DATABASE_URL is required. Put the MySQL address (mysql://…) in .env or the environment.');
   return url;
 }

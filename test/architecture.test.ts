@@ -286,7 +286,7 @@ describe('the Architecture Agent on FlightDeck', () => {
   const revise = (who: string, id: string, text: string) => call(app, 'POST', `/api/architecture/runs/${id}/revise`, { token: tokens[who], body: { text } });
   /** Moves the run's claim back in time, as if its turn had gone out that long ago. */
   const backdate = (id: string, minutes: number) =>
-    db.query(`UPDATE architecture_runs SET busy_since = now() - make_interval(mins => $2) WHERE id = $1`, [id, minutes]);
+    db.query(`UPDATE architecture_runs SET busy_since = NOW(3) - INTERVAL $2 MINUTE WHERE id = $1`, [id, minutes]);
 
   it('refuses a decision on a version the tech lead has not read', async () => {
     const id = await toDocument();

@@ -10,7 +10,6 @@ import type { ProjectMemoryClient } from '../src/radar/projectMemory.js';
 import type { RadarRun } from '../src/radar/runsRepo.js';
 import type { RadarSignal } from '../src/radar/signalsRepo.js';
 import { UpstreamError } from '../src/radar/upstream.js';
-import { MIGRATIONS_DIR } from '../src/db/migrate.js';
 import { addUser, call, login, testApp, testDb } from './helpers.js';
 
 /**
@@ -19,7 +18,7 @@ import { addUser, call, login, testApp, testDb } from './helpers.js';
  */
 async function radarDb(): Promise<Db> {
   const db = await testDb();
-  await db.exec(await readFile(`${MIGRATIONS_DIR}/003_radar_starter.sql`, 'utf8'));
+  await db.exec(await readFile(new URL('./fixtures/radar_starter.mysql.sql', import.meta.url), 'utf8'));
   return db;
 }
 
@@ -250,7 +249,7 @@ describe('the live Radar without its outside services', () => {
     const app = await testApp({ db });
     const boss = await login(app, 'superadmin', PW);
     expect((await call<Board>(app, 'GET', '/api/radar/board', { token: boss })).body.data).toEqual({ ideas: [], signals: [], runs: [] });
-    const { rows } = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM radar_idea_events');
+    const { rows } = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM radar_idea_events');
     expect(rows[0]?.n).toBe(0);
     await app.close();
     await db.close();

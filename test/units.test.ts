@@ -15,12 +15,15 @@ import { readCapped } from '../src/radar/upstream.js';
 import { generateCredentials, parseCredentials, readCredentials, withPassword, writeCredentials } from '../src/users/credentialsFile.js';
 import { isRole, SEAT_ACCOUNTS } from '../src/users/seats.js';
 
-const BASE = { DATABASE_URL: 'postgres://u:p@host/db?sslmode=require' };
+const BASE = { DATABASE_URL: 'mysql://u:p@db.example.rds.amazonaws.com:3306/empower' };
 
 describe('settings', () => {
   it('has safe defaults and needs only DATABASE_URL', () => {
     const c = loadConfig(BASE);
     expect(c).toMatchObject({ env: 'development', port: 8080, trustProxyHops: 1, poolMax: 5, corsOrigins: [], sessionTtlMs: 12 * 3_600_000, loginMaxFailures: 10, loginFailureWindowMs: 3_600_000, loginLockMs: 900_000, loginIpMaxFailures: 5, loginRatePerMinute: 10 });
+    expect(c.databaseSsl).toBe('rds');
+    expect(loadConfig({ DATABASE_URL: 'mysql://u:p@127.0.0.1:3306/x' }).databaseSsl).toBe('off');
+    expect(() => loadConfig({ DATABASE_URL: 'postgres://u:p@host/db' })).toThrow(/MySQL/);
     expect(c.openWebUI).toBeUndefined();
     expect(c.projectMemory).toBeUndefined();
   });

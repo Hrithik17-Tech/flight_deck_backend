@@ -58,12 +58,12 @@ export async function insertRun(
   db: Queryable,
   run: { id: string; input: StartInput; startedBy: { id: number; name: string } },
 ): Promise<ArchRunRow> {
-  const { rows } = await db.query<ArchRunRow>(
+  await db.query(
     `INSERT INTO architecture_runs (id, title, request_ref, upstream_request_id, brief, status, busy_since, started_by, started_by_name)
-     VALUES ($1, $2, $3, $4, $5::jsonb, 'starting', now(), $6, $7) RETURNING ${COLUMNS}`,
+     VALUES ($1, $2, $3, $4, $5, 'starting', NOW(3), $6, $7)`,
     [run.id, run.input.title, run.input.requestRef ?? null, `FD-${run.id}`, JSON.stringify(run.input), run.startedBy.id, run.startedBy.name],
   );
-  const row = rows[0];
+  const row = await findRun(db, run.id);
   if (!row) throw new Error('insert returned no row');
   return row;
 }
@@ -80,11 +80,12 @@ export async function listRuns(db: Queryable, limit = 50): Promise<ArchRunRow[]>
 
 export async function countStartsToday(db: Queryable): Promise<number> {
   // "Today" in India, where everyone using FlightDeck works.
+  // India is UTC+5:30 all year (no summer time), so a fixed offset is exact.
   const { rows } = await db.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM architecture_runs
-     WHERE (created_at AT TIME ZONE 'Asia/Kolkata')::date = (now() AT TIME ZONE 'Asia/Kolkata')::date`,
+    `SELECT COUNT(*) AS n FROM architecture_runs
+     WHERE DATE(created_at + INTERVAL 330 MINUTE) = DATE(NOW(3) + INTERVAL 330 MINUTE)`,
   );
-  return rows[0]?.n ?? 0;
+  return Number(rows[0]?.n ?? 0);
 }
 
 /**
@@ -92,22 +93,21 @@ export async function countStartsToday(db: Queryable): Promise<number> {
  * people pressing at once never send the agent two turns.
  */
 export async function claimTurn(db: Queryable, id: string, staleMs: number): Promise<boolean> {
-  const { rows } = await db.query<{ id: string }>(
-    `UPDATE architecture_runs SET busy_since = now(), last_error = NULL, updated_at = now()
-     WHERE id = $1 AND (busy_since IS NULL OR busy_since < now() - make_interval(secs => $2::double precision / 1000))
-     RETURNING id`,
+  const { affectedRows } = await db.query(
+    `UPDATE architecture_runs SET busy_since = NOW(3), last_error = NULL, updated_at = NOW(3)
+     WHERE id = $1 AND (busy_since IS NULL OR busy_since < DATE_SUB(NOW(3), INTERVAL $2 * 1000 MICROSECOND))`,
     [id, staleMs],
   );
-  return rows.length > 0;
+  return affectedRows > 0;
 }
 
 export async function setSession(db: Queryable, id: string, sessionId: string): Promise<void> {
-  await db.query('UPDATE architecture_runs SET session_id = $2, updated_at = now() WHERE id = $1', [id, sessionId]);
+  await db.query('UPDATE architecture_runs SET session_id = $2, updated_at = NOW(3) WHERE id = $1', [id, sessionId]);
 }
 
 /** A turn came back: the run is free again, with the reason if it failed. */
 export async function finishTurn(db: Queryable, id: string, error: string | null): Promise<void> {
-  await db.query('UPDATE architecture_runs SET busy_since = NULL, last_error = $2, updated_at = now() WHERE id = $1', [id, error]);
+  await db.query('UPDATE architecture_runs SET busy_since = NULL, last_error = $2, updated_at = NOW(3) WHERE id = $1', [id, error]);
 }
 
 /**
@@ -115,20 +115,21 @@ export async function finishTurn(db: Queryable, id: string, error: string | null
  * failed, so Try again appears. Only a claim older than staleMs, so a fresh turn is never touched.
  */
 export async function failStale(db: Queryable, id: string, staleMs: number, reason: string): Promise<boolean> {
-  const { rows } = await db.query<{ id: string }>(
-    `UPDATE architecture_runs SET busy_since = NULL, last_error = $3, status = 'failed', updated_at = now()
-     WHERE id = $1 AND busy_since IS NOT NULL AND busy_since < now() - make_interval(secs => $2::double precision / 1000)
-     RETURNING id`,
+  const { affectedRows } = await db.query(
+    `UPDATE architecture_runs SET busy_since = NULL, last_error = $3, status = 'failed', updated_at = NOW(3)
+     WHERE id = $1 AND busy_since IS NOT NULL AND busy_since < DATE_SUB(NOW(3), INTERVAL $2 * 1000 MICROSECOND)`,
     [id, staleMs, reason],
   );
-  return rows.length > 0;
+  return affectedRows > 0;
 }
 
 /** Keeps the list's copy of where the run stands in step with the agent. */
 export async function syncState(db: Queryable, id: string, s: { status: RunStatus; docVersion: number; decision: Decision | null }): Promise<void> {
   await db.query(
-    `UPDATE architecture_runs SET status = $2, doc_version = $3, decision = $4,
-       updated_at = CASE WHEN status <> $2 OR doc_version <> $3 OR decision IS DISTINCT FROM $4 THEN now() ELSE updated_at END
+    // MySQL sets columns left to right, so updated_at is worked out first, against the old values.
+    `UPDATE architecture_runs SET
+       updated_at = CASE WHEN status <> $2 OR doc_version <> $3 OR NOT (decision <=> $4) THEN NOW(3) ELSE updated_at END,
+       status = $2, doc_version = $3, decision = $4
      WHERE id = $1`,
     [id, s.status, s.docVersion, s.decision],
   );

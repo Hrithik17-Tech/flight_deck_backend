@@ -48,12 +48,12 @@ export async function findAutomation(db: Queryable, id: AutomationId, lock = fal
 
 /** Real runs and tests this automation made since IST midnight. */
 export async function runsToday(db: Queryable, id: AutomationId, now: number): Promise<{ real: number; tests: number }> {
-  const { rows } = await db.query<{ real: number; tests: number }>(
-    `SELECT count(*) FILTER (WHERE NOT dry)::int AS real, count(*) FILTER (WHERE dry)::int AS tests
-     FROM radar_runs WHERE automation = $1 AND created_at >= $2::timestamptz`,
-    [id, istDayStartIso(now)],
+  const { rows } = await db.query<{ real_runs: number; tests: number }>(
+    `SELECT COALESCE(SUM(NOT dry), 0) AS real_runs, COALESCE(SUM(dry), 0) AS tests
+     FROM radar_runs WHERE automation = $1 AND created_at >= $2`,
+    [id, new Date(istDayStartIso(now))],
   );
-  return { real: Number(rows[0]?.real ?? 0), tests: Number(rows[0]?.tests ?? 0) };
+  return { real: Number(rows[0]?.real_runs ?? 0), tests: Number(rows[0]?.tests ?? 0) };
 }
 
 export async function listAutomations(db: Queryable, now: number): Promise<RadarAutomation[]> {
@@ -78,11 +78,11 @@ export async function listAutomations(db: Queryable, now: number): Promise<Radar
 }
 
 export async function markTested(db: Queryable, id: AutomationId, actor: Actor | null): Promise<void> {
-  await db.query('UPDATE radar_automations SET tested_at = now(), updated_by = $2, updated_at = now() WHERE id = $1', [id, actor?.id ?? null]);
+  await db.query('UPDATE radar_automations SET tested_at = NOW(3), updated_by = $2, updated_at = NOW(3) WHERE id = $1', [id, actor?.id ?? null]);
 }
 
 export async function setEnabled(db: Queryable, id: AutomationId, enabled: boolean, actor: Actor): Promise<void> {
-  await db.query('UPDATE radar_automations SET enabled = $2, updated_by = $3, updated_at = now() WHERE id = $1', [id, enabled, actor.id]);
+  await db.query('UPDATE radar_automations SET enabled = $2, updated_by = $3, updated_at = NOW(3) WHERE id = $1', [id, enabled, actor.id]);
 }
 
 /** Switched-on automations, in schedule order (news, then outside cards, then inside cards). */

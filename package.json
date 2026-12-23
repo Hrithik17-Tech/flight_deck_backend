@@ -2,7 +2,7 @@
   "name": "flight-deck-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "FlightDeck's API: sign-in for every seat and the super admin, and the Opportunity Radar's link to Open WebUI agents and the team's project memory. Runs on Render, data in Neon Postgres.",
+  "description": "FlightDeck's API: sign-in for every seat and the super admin, and the Opportunity Radar's link to Open WebUI agents and the team's project memory. Runs on Render, data in MySQL (FlightDeck's tables in the empower database).",
   "type": "module",
   "engines": {
     "node": ">=22.12"
@@ -14,7 +14,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
-    "db:local": "tsx scripts/local-db.ts",
+    "db:test": "node scripts/test-db.mjs",
     "db:migrate": "tsx src/cli/migrate.ts",
     "db:seed": "tsx src/cli/seed.ts",
     "db:setup": "tsx src/cli/migrate.ts && tsx src/cli/seed.ts",
@@ -28,19 +28,14 @@
     "@fastify/helmet": "13.2.1",
     "@fastify/multipart": "10.1.10",
     "@fastify/rate-limit": "11.3.0",
-    "@neon/config": "^1.16.0",
-    "@neon/env": "^2.1.27",
     "fastify": "5.12.10",
     "fflate": "0.8.4",
-    "pg": "8.23.1",
+    "mysql2": "3.27.0",
     "unpdf": "3.1.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.6.3",
-    "@electric-sql/pglite-socket": "0.3.4",
     "@types/node": "22.20.8",
-    "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "3.2.7",
     "tsx": "4.23.16",
     "typescript": "5.9.3",

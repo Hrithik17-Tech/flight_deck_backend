@@ -2,14 +2,14 @@
 
 The server behind [FlightDeck](https://github.com/mdfakihTL/flight_deck), the agentic SDLC demo app.
 Live: API https://flightdeck-api-u7bf.onrender.com (Render) · app https://flightdeck-red-theta.vercel.app (Vercel)
-· database on Neon (project `flight-deck`, branch `production`).
+· database: FlightDeck's own tables in the `empower` MySQL (Amazon RDS).
 It does two jobs:
 
 1. **Sign-in.** There is one account for each FlightDeck seat (the 11 people on the sign-in page) and one
    **super admin** account. A seat account always sits in its own seat. The super admin can sit in any
    seat, opens every screen, and is the only account that can open the **Opportunity Radar**.
 2. **The live Opportunity Radar** (super admin only). Idea cards, outside signals, every agent run
-   and each card's history are kept in Postgres. When a person presses a job on a card, the server
+   and each card's history are kept in MySQL. When a person presses a job on a card, the server
    builds the job from the database and sends it to one of the four Radar agents in TLE's Open WebUI.
    For Fit & Size and Proposal it first asks the team's **project memory** (an MCP code graph of
    `alumni` and `trainers_portal_android`) what TLE's platform already has, using the Radar's own
@@ -18,8 +18,9 @@ It does two jobs:
 The rest of FlightDeck's demo floor (requests, agents, budgets and so on) still runs in the browser on
 made-up data.
 
-Stack: Node 22, TypeScript, Fastify 5, node-postgres, zod. Hosted on Render, with the data in Neon
-Postgres. The FlightDeck app itself is a static site on Vercel.
+Stack: Node 22, TypeScript, Fastify 5, mysql2, zod. Hosted on Render, with the data in MySQL 8.4 (the
+`empower` database on Amazon RDS; FlightDeck touches only its own 15 tables there, never the LMS's). The
+FlightDeck app itself is a static site on Vercel.
 
 ---
 
@@ -144,7 +145,7 @@ workflow once by hand (Actions → Radar daily automations → Run workflow) to 
 programmes, learners/employers/partners, how work runs, goals, numbers, rules, words, other). Only the text is
 kept: files are read on the server (PDF with `unpdf`, Office files unzipped with `fflate`, size-checked first
 against zip bombs; old `.doc/.ppt/.xls` and images are refused with a reason), emails, phone numbers, Aadhaar
-and PAN are removed, and the text is cut into ~1,200-character chunks indexed with Postgres full-text search.
+and PAN are removed, and the text is cut into ~1,200-character chunks indexed with MySQL full-text search (`MATCH … AGAINST`, boolean mode).
 Every agent job (card jobs, the Market Scout scan, both card-building automations) gets a `<context>` block
 of up to 3,500 characters: the opening of up to three **pinned** sources, then the chunks that best match the
 job's words. The run keeps which sources it used (`radar_runs.context`). The agents' shared rules treat
@@ -239,8 +240,6 @@ testing, hand-off and hosting.
 ```bash
 npm install
 cp .env.example .env            # then fill it in (see "Settings" below)
-npm run db:local                # a real Postgres with no Docker (PGlite), port 5433. Leave it running.
-# put the DATABASE_URL line it prints into .env
 npm run credentials:generate    # makes credentials.local.json (git-ignored): one password per account
 npm run db:setup                # creates the tables and the 12 accounts
 npm run dev                     # API on http://localhost:8080
@@ -248,27 +247,28 @@ npm run dev                     # API on http://localhost:8080
 
 Then run the FlightDeck app with `npm run dev`. Its Vite server forwards `/api` to `localhost:8080`.
 
-Tests: `npm test` (real Postgres via PGlite, including the `pg` driver over the wire), or
-`npm run coverage`.
+Tests: `npm run db:test` once (a throwaway MySQL 8.4 in Docker on 127.0.0.1:33307), then `npm test` or
+`npm run coverage`. Each test file makes its own database there and drops it. The tests refuse to run
+against empower or any RDS address.
 
 ---
 
-## Deploy: Neon (database) + Render (API) + Vercel (app)
+## Deploy: MySQL (database) + Render (API) + Vercel (app)
 
-### 1. Neon
+### 1. MySQL
 
-1. Create a project in **AWS Asia Pacific (Singapore)**, next to Render's Singapore region. Or link an
-   existing one: `neon login`, then `neon init -y --agent claude-code --org-id <org> --project-id <project>`
-   in this folder. That writes `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` into `.env` and
-   creates `neon.ts` (Neon's config: new branches expire after 7 days).
-2. Either the pooled or the direct string works: migrations use transaction-scoped locks, which are
-   safe behind Neon's pooler. If you change `sslmode=require` to `sslmode=verify-full`, the `pg`
-   driver stops printing its SSL warning.
+FlightDeck uses the `empower` database: `DATABASE_URL=mysql://user:password@host:3306/empower`
+(percent-encode special characters in the password). An `*.rds.amazonaws.com` address is reached over
+TLS checked against Amazon's certificates. Every connection works in UTC and strict mode, whatever the
+server's own settings. Migrations (`migrations/*.sql`, recorded in `flightdeck_migrations`) run at every
+start under a named lock; each step checks first, so they also finish over tables made by hand. They
+create and change only FlightDeck's own tables. `migrations/postgres/` keeps the old Postgres files for
+reference only. The database must accept connections from Render.
 
 ### 2. Create the accounts (once, from your laptop)
 
 ```bash
-# in .env: DATABASE_URL=<the Neon connection string>
+# in .env: DATABASE_URL=<the empower MySQL address>
 npm run db:setup                # uses the same credentials.local.json
 ```
 
@@ -281,7 +281,8 @@ signs those accounts out.
 1. **New → Blueprint**, then pick this repo. `render.yaml` sets up the `flightdeck-api` web service
    (free plan, Singapore, health check `/healthz`).
 2. When Render asks for the secret values, enter:
-   - `DATABASE_URL`: the Neon string
+   - `DATABASE_URL`: the empower MySQL address
+   - `ZINGHR_TOKEN`: for the People sync
    - `CORS_ORIGINS`: the FlightDeck app's address, for example `https://flightdeck-red-theta.vercel.app`
    - `OPENWEBUI_BASE_URL` and `OPENWEBUI_API_KEY`
    - `PROJECT_MEMORY_KEY`: the Radar's own key (`pm_radar_…`)
@@ -307,7 +308,8 @@ address. `TRUST_PROXY_HOPS` is only the fallback when the header is missing. Che
 
 | Variable | Needed | Default | What it is |
 |---|---|---|---|
-| `DATABASE_URL` | yes | | The Neon connection string. |
+| `DATABASE_URL` | yes | | The MySQL address, `mysql://…/empower`. |
+| `DATABASE_SSL` | | `rds` on Amazon RDS, else `off` | `off`, `rds` (checked against Amazon's certificates) or `require` (TLS, unchecked). |
 | `CORS_ORIGINS` | in production | none | The FlightDeck app's address or addresses, comma-separated, origin only. |
 | `PORT` | | 8080 (Render sets it) | |
 | `SESSION_TTL_HOURS` | | 12 | |

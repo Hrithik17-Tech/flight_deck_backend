@@ -124,7 +124,7 @@ describe('the news automation', () => {
   it('on the schedule runs news first, then builds cards from what it found', async () => {
     stories = [googleItem('UGC opens apprenticeship degree round', 'PIB', 0)];
     answers['flightdeck-news-scout'] = '{"signals":[{"item":1,"watch":"M6","tone":"opportunity","means":"Universities need employers and logbooks."}]}';
-    await db.query("UPDATE radar_automations SET tested_at = now() - interval '2 days', enabled = TRUE WHERE id IN ('news_signals', 'outside_cards')");
+    await db.query("UPDATE radar_automations SET tested_at = NOW(3) - INTERVAL 2 DAY, enabled = TRUE WHERE id IN ('news_signals', 'outside_cards')");
     // Their runs earlier today count: clear them so the scheduler sees a fresh day.
     await db.query("DELETE FROM radar_runs WHERE automation IS NOT NULL");
     const s = (await board())?.signals.find((x) => x.headline.startsWith('UGC'));

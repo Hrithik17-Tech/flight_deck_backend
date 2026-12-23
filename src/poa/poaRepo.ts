@@ -36,7 +36,7 @@ export const toPoaRequest = (r: PoaRequestRow): PoaRequest => ({
   status: r.status,
   stage: r.stage,
   summary: r.summary,
-  needsPeople: r.needs_people,
+  needsPeople: Boolean(r.needs_people),
   createdAt: new Date(r.created_at).toISOString(),
   seenAt: new Date(r.seen_at).toISOString(),
 });
@@ -47,14 +47,13 @@ export async function insertPoaRequest(
   db: Queryable,
   r: { requestId: string; title: string; askedBy: number; askedByName: string; status: string; stage: string; summary: string },
 ): Promise<PoaRequest> {
-  const { rows } = await db.query<PoaRequestRow>(
+  await db.query(
     `INSERT INTO poa_requests (request_id, title, asked_by, asked_by_name, status, stage, summary)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
-     ON CONFLICT (request_id) DO UPDATE SET status = EXCLUDED.status, stage = EXCLUDED.stage, summary = EXCLUDED.summary, seen_at = now()
-     RETURNING ${COLS}`,
+     ON DUPLICATE KEY UPDATE status = VALUES(status), stage = VALUES(stage), summary = VALUES(summary), seen_at = NOW(3)`,
     [r.requestId, r.title.slice(0, 200), r.askedBy, r.askedByName.slice(0, 120), r.status.slice(0, 60), r.stage.slice(0, 120), r.summary.slice(0, 1000)],
   );
-  return toPoaRequest(rows[0]!);
+  return (await findPoaRequest(db, r.requestId))!;
 }
 
 export async function findPoaRequest(db: Queryable, requestId: string): Promise<PoaRequest | undefined> {
@@ -76,9 +75,10 @@ export async function listPoaRequests(db: Queryable, onlyAskedBy: number | null,
  */
 export async function notePoaWaiting(db: Queryable, waiting: { requestId: string; status: string }[]): Promise<void> {
   const ids = waiting.map((w) => w.requestId);
-  await db.query('UPDATE poa_requests SET needs_people = (request_id = ANY($1::text[])) WHERE needs_people <> (request_id = ANY($1::text[]))', [ids]);
+  if (ids.length) await db.query('UPDATE poa_requests SET needs_people = (request_id IN ($1)) WHERE needs_people <> (request_id IN ($1))', [ids]);
+  else await db.query('UPDATE poa_requests SET needs_people = FALSE WHERE needs_people');
   for (const w of waiting) {
-    if (w.status) await db.query('UPDATE poa_requests SET status = $2, seen_at = now() WHERE request_id = $1', [w.requestId, w.status.slice(0, 60)]);
+    if (w.status) await db.query('UPDATE poa_requests SET status = $2, seen_at = NOW(3) WHERE request_id = $1', [w.requestId, w.status.slice(0, 60)]);
   }
 }
 
@@ -88,7 +88,7 @@ export async function notePoaStatus(
   s: { status: string; stage: string; summary: string; needsPeople: boolean },
 ): Promise<void> {
   await db.query(
-    'UPDATE poa_requests SET status = $2, stage = $3, summary = $4, needs_people = $5, seen_at = now() WHERE request_id = $1',
+    'UPDATE poa_requests SET status = $2, stage = $3, summary = $4, needs_people = $5, seen_at = NOW(3) WHERE request_id = $1',
     [requestId, s.status.slice(0, 60), s.stage.slice(0, 120), s.summary.slice(0, 1000), s.needsPeople],
   );
 }
@@ -128,7 +128,7 @@ const toPoaEvent = (r: PoaEventRow): PoaEvent => ({
   kind: r.kind, questionKind: r.question_kind, question: r.question, decision: r.decision, note: r.note,
 });
 
-const EVENT_COLS = 'id, request_id, at, actor_id, actor_name, kind, question_kind, question, decision, note';
+const EVENT_COLS = 'id, request_id, `at`, actor_id, actor_name, kind, question_kind, question, decision, note';
 
 export async function addPoaEvent(
   db: Queryable,
@@ -144,17 +144,17 @@ export async function addPoaEvent(
 
 /** A request's history, oldest first. */
 export async function listPoaEvents(db: Queryable, requestId: string, limit = 200): Promise<PoaEvent[]> {
-  const { rows } = await db.query<PoaEventRow>(`SELECT ${EVENT_COLS} FROM poa_request_events WHERE request_id = $1 ORDER BY at, id LIMIT $2`, [requestId, limit]);
+  const { rows } = await db.query<PoaEventRow>(`SELECT ${EVENT_COLS} FROM poa_request_events WHERE request_id = $1 ORDER BY \`at\`, id LIMIT $2`, [requestId, limit]);
   return rows.map(toPoaEvent);
 }
 
 /** What happened to this person's own requests since a moment, done by someone else or by POA. Newest first. */
 export async function listPoaUpdatesFor(db: Queryable, userId: number, since: Date, limit = 30): Promise<(PoaEvent & { title: string })[]> {
   const { rows } = await db.query<PoaEventRow & { title: string }>(
-    `SELECT e.id, e.request_id, e.at, e.actor_id, e.actor_name, e.kind, e.question_kind, e.question, e.decision, e.note, r.title
+    `SELECT e.id, e.request_id, e.\`at\`, e.actor_id, e.actor_name, e.kind, e.question_kind, e.question, e.decision, e.note, r.title
        FROM poa_request_events e JOIN poa_requests r ON r.request_id = e.request_id
-      WHERE r.asked_by = $1 AND e.at > $2 AND e.kind <> 'raised' AND (e.actor_id IS NULL OR e.actor_id <> $1)
-      ORDER BY e.at DESC, e.id DESC LIMIT $3`,
+      WHERE r.asked_by = $1 AND e.\`at\` > $2 AND e.kind <> 'raised' AND (e.actor_id IS NULL OR e.actor_id <> $1)
+      ORDER BY e.\`at\` DESC, e.id DESC LIMIT $3`,
     [userId, since, limit],
   );
   return rows.map((r) => ({ ...toPoaEvent(r), title: r.title }));
@@ -162,6 +162,6 @@ export async function listPoaUpdatesFor(db: Queryable, userId: number, since: Da
 
 /** Everyone who can sign in, as the rules see them: to name who may decide what a request waits for. */
 export async function activePeople(db: Queryable): Promise<{ id: number; displayName: string; role: string }[]> {
-  const { rows } = await db.query<{ id: number; display_name: string; role: string }>('SELECT id, display_name, role FROM users WHERE active ORDER BY display_name');
+  const { rows } = await db.query<{ id: number; display_name: string; role: string }>('SELECT id, display_name, role FROM users WHERE active AND role IS NOT NULL AND password_hash IS NOT NULL ORDER BY display_name');
   return rows.map((r) => ({ id: r.id, displayName: r.display_name, role: r.role }));
 }

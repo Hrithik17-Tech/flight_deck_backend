@@ -75,7 +75,7 @@ describe('sign-in', () => {
   });
 
   it('unlocks once the lock time has passed', async () => {
-    await db.query("UPDATE users SET locked_until = now() - interval '1 second' WHERE username = 'lockme'");
+    await db.query("UPDATE users SET locked_until = NOW(3) - INTERVAL 1 SECOND WHERE username = 'lockme'");
     expect((await call(app, 'POST', '/api/auth/login', { body: { username: 'lockme', password: PW } })).status).toBe(200);
   });
 
@@ -88,14 +88,14 @@ describe('sign-in', () => {
     expect(checked).toHaveLength(5);
     expect(statuses.every((s) => s === 401 || s === 423)).toBe(true);
     expect(statuses.filter((s) => s === 423).length).toBeGreaterThanOrEqual(7);
-    const { rows } = await db.query<{ locked: boolean }>("SELECT locked_until > now() AS locked FROM users WHERE username = 'racer'");
-    expect(rows[0]?.locked).toBe(true);
+    const { rows } = await db.query<{ locked: boolean }>("SELECT locked_until > NOW(3) AS locked FROM users WHERE username = 'racer'");
+    expect(Boolean(rows[0]?.locked)).toBe(true);
   });
 
   it('forgets old wrong passwords after the window', async () => {
     await addUser(db, { username: 'slowpoke', password: PW, role: 'qa', personaId: 'sneha' });
     for (let i = 0; i < 4; i += 1) await call(app, 'POST', '/api/auth/login', { body: { username: 'slowpoke', password: `old-wrong-${i}-pass` } });
-    await db.query("UPDATE users SET last_failed_at = now() - interval '2 hours' WHERE username = 'slowpoke'");
+    await db.query("UPDATE users SET last_failed_at = NOW(3) - INTERVAL 2 HOUR WHERE username = 'slowpoke'");
     expect((await call(app, 'POST', '/api/auth/login', { body: { username: 'slowpoke', password: 'one-more-wrong' } })).status).toBe(401);
     const { rows } = await db.query<{ failed_logins: number }>("SELECT failed_logins FROM users WHERE username = 'slowpoke'");
     expect(rows[0]?.failed_logins).toBe(1);
@@ -133,7 +133,7 @@ describe('sign-in', () => {
 
   it('ends an expired session, and a session of an account that is switched off', async () => {
     const token = await login(app, 'farah', PW);
-    await db.query("UPDATE sessions SET expires_at = now() - interval '1 second'");
+    await db.query("UPDATE sessions SET expires_at = NOW(3) - INTERVAL 1 SECOND");
     expect((await call(app, 'GET', '/api/auth/me', { token })).status).toBe(401);
     const again = await login(app, 'farah', PW);
     await db.query("UPDATE users SET active = false WHERE username = 'farah'");

@@ -1,40 +1,51 @@
-import { PGlite } from '@electric-sql/pglite';
+import { randomBytes } from 'node:crypto';
+import mysql from 'mysql2/promise';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, type AppDeps } from '../src/app.js';
 import { hashPassword } from '../src/auth/password.js';
 import type { Config } from '../src/config.js';
-import type { Db, Queryable } from '../src/db/db.js';
+import { createMysqlDb, type Db } from '../src/db/db.js';
 import { migrate } from '../src/db/migrate.js';
 import type { Role } from '../src/users/seats.js';
 import { upsertSeatAccount } from '../src/users/usersRepo.js';
 
-interface PgliteLike {
-  query: PGlite['query'];
-  exec: PGlite['exec'];
-}
+/**
+ * The tests' MySQL: a throwaway server (npm run db:test starts one in Docker, MySQL 8.4 like empower). Each test
+ * file gets its own new database, dropped when it closes. Never point this at empower.
+ */
+export const TEST_MYSQL_URL = (process.env.TEST_MYSQL_URL ?? 'mysql://root:test@127.0.0.1:33307').replace(/\/+$/, '');
+export const TEST_DB_PREFIX = 'fd_t_';
 
-const queryableOf = (target: PgliteLike): Queryable => ({
-  query: async <T extends object>(sql: string, params: readonly unknown[] = []) => ({ rows: (await target.query<T>(sql, [...params])).rows }),
-  exec: async (sql: string) => {
-    await target.exec(sql);
-  },
-});
-
-/** PGlite (real Postgres in WebAssembly) behind the app's Db interface. */
-export function pgliteDb(pg: PGlite): Db {
+/** A new, empty database on the test server, and the way to drop it. */
+export async function freshDatabase(): Promise<{ url: string; name: string; drop: () => Promise<void> }> {
+  if (/rds\.amazonaws\.com|empower/i.test(TEST_MYSQL_URL)) throw new Error('TEST_MYSQL_URL must be a throwaway test MySQL, never empower.');
+  const name = `${TEST_DB_PREFIX}${randomBytes(6).toString('hex')}`;
+  const admin = await mysql.createConnection({ uri: TEST_MYSQL_URL, ssl: { rejectUnauthorized: false } });
+  await admin.query(`CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);
+  await admin.end();
   return {
-    ...queryableOf(pg),
-    transaction: (fn) => pg.transaction((tx) => fn(queryableOf(tx))),
-    ping: async () => !pg.closed,
-    close: () => pg.close(),
+    url: `${TEST_MYSQL_URL}/${name}`,
+    name,
+    drop: async () => {
+      const c = await mysql.createConnection({ uri: TEST_MYSQL_URL, ssl: { rejectUnauthorized: false } });
+      await c.query(`DROP DATABASE IF EXISTS \`${name}\``);
+      await c.end();
+    },
   };
 }
 
-/** A fresh, migrated, in-memory database. */
-export async function testDb(): Promise<Db> {
-  const db = pgliteDb(await PGlite.create());
-  await migrate(db);
-  return db;
+/** A fresh, migrated database of its own. close() drops it. */
+export async function testDb(opts: { migrated?: boolean } = {}): Promise<Db> {
+  const fresh = await freshDatabase();
+  const db = createMysqlDb({ url: fresh.url, max: 4, ssl: 'require' });
+  if (opts.migrated !== false) await migrate(db);
+  return {
+    ...db,
+    close: async () => {
+      await db.close();
+      await fresh.drop();
+    },
+  };
 }
 
 export function testConfig(over: Partial<Config> = {}): Config {
@@ -43,7 +54,8 @@ export function testConfig(over: Partial<Config> = {}): Config {
     port: 0,
     host: '127.0.0.1',
     trustProxyHops: 0,
-    databaseUrl: 'pglite://memory',
+    databaseUrl: 'mysql://test',
+    databaseSsl: 'off',
     poolMax: 1,
     corsOrigins: ['https://flightdeck.example'],
     sessionTtlMs: 12 * 3_600_000,

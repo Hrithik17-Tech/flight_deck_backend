@@ -210,7 +210,7 @@ describe('the business context routes', () => {
     expect(u.body.data?.source).toMatchObject({ topic: 'numbers', pinned: true, title: 'Rate card', version: 2 });
     expect((await call(app, 'POST', `/api/radar/context/${rates.id}/delete`, { token: boss, body: { version: 1 } })).body.error?.code).toBe('stale');
     expect((await call(app, 'POST', `/api/radar/context/${rates.id}/delete`, { token: boss, body: { version: 2 } })).body.data).toEqual({ deleted: rates.id });
-    const { rows } = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM radar_context_chunks WHERE source_id = $1', [rates.id]);
+    const { rows } = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM radar_context_chunks WHERE source_id = $1', [rates.id]);
     expect(rows[0]?.n).toBe(0);
     expect((await call(app, 'GET', `/api/radar/context/${rates.id}`, { token: boss })).status).toBe(404);
   });

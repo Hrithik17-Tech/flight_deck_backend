@@ -4,7 +4,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['test/**/*.test.ts'],
-    // PGlite starts a real Postgres in WebAssembly per test file: give it time on a cold start.
+    // Each test file makes and migrates its own database on the test MySQL (npm run db:test).
+    globalSetup: ['test/globalSetup.ts'],
     testTimeout: 30_000,
     hookTimeout: 60_000,
     coverage: {

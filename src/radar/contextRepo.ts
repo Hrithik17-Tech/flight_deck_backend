@@ -67,13 +67,13 @@ function toSource(r: SourceRow): ContextSource {
     kind: r.kind,
     title: r.title,
     topic: r.topic,
-    pinned: r.pinned,
+    pinned: Boolean(r.pinned),
     ...(r.file_name ? { fileName: r.file_name } : {}),
     ...(r.file_type ? { fileType: r.file_type } : {}),
     ...(r.size_bytes !== null ? { sizeBytes: Number(r.size_bytes) } : {}),
     textChars: Number(r.text_chars),
     chunks: Number(r.chunks),
-    truncated: r.truncated,
+    truncated: Boolean(r.truncated),
     masked: Number(r.masked),
     version: Number(r.version),
     ...(r.username ? { by: r.username } : {}),
@@ -97,20 +97,20 @@ export async function findSource(db: Queryable, id: string, lock = false): Promi
 /** A source and its chunks, in one transaction (the caller's). */
 export async function insertSource(db: Queryable, n: NewSource, actor: Actor): Promise<ContextSource> {
   const chunks = chunkText(n.text);
-  const { rows } = await db.query<{ id: string | number }>(
+  const { insertId } = await db.query(
     `INSERT INTO radar_context_sources (kind, title, topic, pinned, file_name, file_type, size_bytes, text_chars, truncated, masked, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [n.kind, n.title, n.topic, n.pinned, n.fileName ?? null, n.fileType ?? null, n.sizeBytes ?? null, n.text.length, n.truncated, n.masked, actor.id],
   );
-  const id = String(rows[0]?.id);
+  const id = String(insertId);
   for (let i = 0; i < chunks.length; i += 1) {
-    await db.query('INSERT INTO radar_context_chunks (source_id, seq, text) VALUES ($1, $2, $3)', [id, i, chunks[i]]);
+    await db.query('INSERT INTO radar_context_chunks (source_id, seq, `text`) VALUES ($1, $2, $3)', [id, i, chunks[i]]);
   }
   return (await findSource(db, id)) as ContextSource;
 }
 
 export async function sourceText(db: Queryable, id: string, maxChars: number): Promise<{ text: string; cut: boolean }> {
-  const { rows } = await db.query<{ text: string }>('SELECT text FROM radar_context_chunks WHERE source_id = $1 ORDER BY seq', [id]);
+  const { rows } = await db.query<{ text: string }>('SELECT `text` FROM radar_context_chunks WHERE source_id = $1 ORDER BY seq', [id]);
   const text = rows.map((r) => r.text).join('\n\n');
   return text.length > maxChars ? { text: text.slice(0, maxChars), cut: true } : { text, cut: false };
 }
@@ -118,7 +118,7 @@ export async function sourceText(db: Queryable, id: string, maxChars: number): P
 export async function updateSource(db: Queryable, id: string, patch: { title?: string; topic?: Topic; pinned?: boolean }): Promise<ContextSource> {
   await db.query(
     `UPDATE radar_context_sources SET title = COALESCE($2, title), topic = COALESCE($3, topic), pinned = COALESCE($4, pinned),
-       version = version + 1, updated_at = now() WHERE id = $1`,
+       version = version + 1, updated_at = NOW(3) WHERE id = $1`,
     [id, patch.title ?? null, patch.topic ?? null, patch.pinned ?? null],
   );
   return (await findSource(db, id)) as ContextSource;
@@ -137,27 +137,41 @@ interface ChunkRow {
   pinned: boolean;
 }
 
-const toChunk = (r: ChunkRow): ContextChunk => ({ sourceId: String(r.source_id), title: r.title, topic: r.topic, seq: Number(r.seq), text: r.text, pinned: r.pinned });
+const toChunk = (r: ChunkRow): ContextChunk => ({ sourceId: String(r.source_id), title: r.title, topic: r.topic, seq: Number(r.seq), text: r.text, pinned: Boolean(r.pinned) });
 
 /**
  * What one agent job is told about the business: the opening chunk of up to three pinned sources, then
  * the chunks that best match the job's words (any word, ranked by Postgres full-text search).
  */
+/**
+ * searchQuery's words ("employers | stipend") as MySQL full-text terms: any of them, each by its start, so
+ * "employers" also finds "employer" and "employment" (Postgres did this by stemming English words).
+ */
+export function fullTextTerms(query: string): string {
+  return query
+    .split('|')
+    .map((w) => w.trim().toLowerCase())
+    .filter((w) => /^[a-z0-9]{3,}$/.test(w))
+    .map((w) => `${w.length > 5 ? w.replace(/(ing|ers|er|es|ed|s)$/, '') : w}*`)
+    .join(' ');
+}
+
 export async function contextFor(db: Queryable, about: string): Promise<ContextBlock> {
   const pinned = await db.query<ChunkRow>(
-    `SELECT c.source_id, s.title, s.topic, c.seq, c.text, s.pinned
+    `SELECT c.source_id, s.title, s.topic, c.seq, c.\`text\`, s.pinned
      FROM radar_context_chunks c JOIN radar_context_sources s ON s.id = c.source_id
      WHERE s.pinned AND c.seq = 0 ORDER BY s.updated_at DESC LIMIT $1`,
     [MAX_PINNED_SOURCES],
   );
   const query = searchQuery(about);
-  const found = query
+  const terms = query ? fullTextTerms(query) : '';
+  const found = terms
     ? await db.query<ChunkRow>(
-        `SELECT c.source_id, s.title, s.topic, c.seq, c.text, s.pinned
+        `SELECT c.source_id, s.title, s.topic, c.seq, c.\`text\`, s.pinned
          FROM radar_context_chunks c JOIN radar_context_sources s ON s.id = c.source_id
-         WHERE c.tsv @@ to_tsquery('english', $1) AND NOT (s.pinned AND c.seq = 0)
-         ORDER BY ts_rank(c.tsv, to_tsquery('english', $1)) DESC, c.id LIMIT $2`,
-        [query, MAX_FOUND_CHUNKS],
+         WHERE MATCH(c.\`text\`) AGAINST ($1 IN BOOLEAN MODE) AND NOT (s.pinned AND c.seq = 0)
+         ORDER BY MATCH(c.\`text\`) AGAINST ($1 IN BOOLEAN MODE) DESC, c.id LIMIT $2`,
+        [terms, MAX_FOUND_CHUNKS],
       )
     : { rows: [] as ChunkRow[] };
   return packContext([...pinned.rows, ...found.rows].map(toChunk));
@@ -171,7 +185,7 @@ export interface ContextTotals {
 
 export async function contextTotals(db: Queryable): Promise<ContextTotals> {
   const { rows } = await db.query<{ topic: Topic; n: number; chars: number | string }>(
-    'SELECT topic, count(*)::int AS n, coalesce(sum(text_chars), 0) AS chars FROM radar_context_sources GROUP BY topic',
+    'SELECT topic, COUNT(*) AS n, COALESCE(SUM(text_chars), 0) AS chars FROM radar_context_sources GROUP BY topic',
   );
   return {
     sources: rows.reduce((a, r) => a + Number(r.n), 0),

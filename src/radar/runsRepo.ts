@@ -84,7 +84,7 @@ interface RunRow {
   created_at: Date | string;
 }
 
-/** Postgres refuses NUL in text and JSONB: an agent reply must never lose its run over one. */
+/** NUL never goes into text or JSON (Postgres refused it; MySQL takes it, but nobody needs it): a reply never loses its run over one. */
 const noNul = (s: string): string => s.replace(/\u0000/g, '');
 const capTo = (s: string | undefined, n: number): string | null => {
   if (s === undefined) return null;
@@ -118,10 +118,16 @@ const SELECT = (withPrompt: boolean) => `SELECT r.id, r.idea_id, r.job, r.agent,
   r.task, r.duration_ms, u.username, r.automation, r.dry, r.result, r.context, r.created_at
   FROM radar_runs r LEFT JOIN users u ON u.id = r.created_by`;
 
+/** Jobs about no single card; every other job is about one card. (Postgres checked this itself: run_has_its_card.) */
+const NO_CARD_JOBS: readonly RunJob[] = ['scan', 'build_outside', 'build_inside', 'find_signals'];
+
 export async function insertRun(db: Queryable, n: NewRun): Promise<RadarRun> {
-  const { rows } = await db.query<{ id: string | number }>(
+  if (NO_CARD_JOBS.includes(n.job) !== (n.ideaId === null)) {
+    throw new Error(`A ${n.job} run ${n.ideaId === null ? 'needs its card' : 'is about no single card'}.`);
+  }
+  const { insertId } = await db.query(
     `INSERT INTO radar_runs (idea_id, job, agent, status, reply, error, memory, prompt, task, duration_ms, created_by, automation, dry, result, context)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb) RETURNING id`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       n.ideaId, n.job, n.agent, n.status, capTo(n.reply, MAX_REPLY_STORED), capTo(n.error, MAX_ERROR_STORED),
       n.memory ? JSON.stringify(n.memory, (_k, v: unknown) => (typeof v === 'string' ? noNul(v) : v)) : null, n.prompt === undefined ? null : noNul(n.prompt), n.task ?? null, Math.max(0, Math.round(n.durationMs)), n.userId,
@@ -129,14 +135,13 @@ export async function insertRun(db: Queryable, n: NewRun): Promise<RadarRun> {
       n.context ? JSON.stringify(n.context) : null,
     ],
   );
-  const id = rows[0]?.id;
-  const saved = await db.query<RunRow>(`${SELECT(true)} WHERE r.id = $1`, [id]);
+  const saved = await db.query<RunRow>(`${SELECT(true)} WHERE r.id = $1`, [insertId]);
   return toRun(saved.rows[0] as RunRow);
 }
 
 /** A card-building run's result, once its cards exist. */
 export async function setRunResult(db: Queryable, id: string, result: RunResult): Promise<void> {
-  await db.query('UPDATE radar_runs SET result = $2::jsonb WHERE id = $1', [id, JSON.stringify(result)]);
+  await db.query('UPDATE radar_runs SET result = $2 WHERE id = $1', [id, JSON.stringify(result)]);
 }
 
 export async function findRun(db: Queryable, id: string): Promise<RadarRun | null> {
