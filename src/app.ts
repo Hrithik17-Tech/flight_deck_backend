@@ -3,6 +3,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { registerAccessRoutes } from './access/routes.js';
+import { registerAgentCallsRoutes } from './poa/agentCallsRoutes.js';
 import { registerAdminRoutes } from './admin/routes.js';
 import { registerPeopleRoutes } from './hr/routes.js';
 import type { ArchAgentClient } from './architecture/archAgentClient.js';
@@ -108,6 +109,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerAuthRoutes(app, { db, config, guards });
   registerAdminRoutes(app, { db, guards });
   registerAccessRoutes(app, { db, guards });
+  registerAgentCallsRoutes(app, { db, guards, ...(config.poaAgentLogToken ? { token: config.poaAgentLogToken } : {}) });
   app.decorate('peopleSync', registerPeopleRoutes(app, {
     db,
     guards,

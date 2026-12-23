@@ -55,6 +55,8 @@ export interface Config {
   projectMemory?: ProjectMemoryConfig;
   /** The scheduler's key for POST /api/radar/automations/tick (GitHub Actions sends it). Unset: no scheduled runs. */
   radarCronToken?: string;
+  /** POA's key for sending its agent-connection records (POST /api/poa/agent-calls). */
+  poaAgentLogToken?: string;
   /** POA's agent and its tool in Open WebUI (requests from FlightDeck go through them). Used when openWebUI is set. */
   /** secret: signs each action for POA's tool; without it FlightDeck does not offer POA at all. */
   poaAgent: { model: string; toolId: string; secret: string };
@@ -105,6 +107,8 @@ const EnvSchema = z.object({
   ZINGHR_SUBSCRIPTION: z.string().trim().default('Teamlease'),
   ZINGHR_TOKEN: optionalText,
   RADAR_CRON_TOKEN: z.string().trim().refine((v) => v === '' || v.length >= 32, 'RADAR_CRON_TOKEN must be at least 32 characters (eg openssl rand -hex 32).').default(''),
+  // POA sends its record of agent connections here (POST /api/poa/agent-calls); unset: that route is closed
+  POA_AGENT_LOG_TOKEN: z.string().trim().refine((v) => v === '' || v.length >= 32, 'POA_AGENT_LOG_TOKEN must be at least 32 characters (eg openssl rand -hex 32).').default(''),
 });
 
 type Env = z.infer<typeof EnvSchema>;
@@ -205,6 +209,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     ...(openWebUI ? { openWebUI } : {}),
     ...(projectMemory ? { projectMemory } : {}),
     ...(e.RADAR_CRON_TOKEN ? { radarCronToken: e.RADAR_CRON_TOKEN } : {}),
+    ...(e.POA_AGENT_LOG_TOKEN ? { poaAgentLogToken: e.POA_AGENT_LOG_TOKEN } : {}),
     poaAgent: { model: e.POA_OPENWEBUI_MODEL, toolId: e.POA_OPENWEBUI_TOOL, secret: e.POA_ACTION_SECRET },
     ...(architectureAgent ? { architectureAgent } : {}),
     ...(zinghr ? { zinghr } : {}),

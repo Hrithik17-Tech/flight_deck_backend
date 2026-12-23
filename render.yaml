@@ -46,6 +46,10 @@ services:
       # the repository secret RADAR_CRON_TOKEN. Unset: the Radar's automations run only when pressed.
       - key: RADAR_CRON_TOKEN
         sync: false
+      # POA's key for sending its record of every agent connection (POST /api/poa/agent-calls); the same value as
+      # POA_AGENT_LOG_TOKEN on POA's Vercel project. Unset: that route is closed.
+      - key: POA_AGENT_LOG_TOKEN
+        sync: false
       # The team's Architecture Agent. The key is FlightDeck's client key: the same value as
       # ARCH_AGENT_CLIENT_KEY_FLIGHTDECK on the agent's Vercel project.
       - key: ARCH_AGENT_URL
