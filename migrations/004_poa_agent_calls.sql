@@ -1,0 +1,35 @@
+-- POA's record of every connection to a team agent (send, poll, skip): when, which request, which agent, the
+-- outcome and the failure. POA writes the rows itself (POA_AGENT_LOG_DB_URL) and creates this same table if it is
+-- missing, so the two definitions must stay identical (poa/flow/agent_log.py DDL). FlightDeck only reads it.
+CREATE TABLE IF NOT EXISTS poa_agent_calls (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  record_id CHAR(32) NOT NULL,
+  at DATETIME(3) NOT NULL,
+  request_id VARCHAR(40) NOT NULL DEFAULT '',
+  request_title VARCHAR(200) NOT NULL DEFAULT '',
+  request_status VARCHAR(40) NOT NULL DEFAULT '',
+  agent VARCHAR(40) NOT NULL,
+  agent_name VARCHAR(100) NOT NULL DEFAULT '',
+  protocol VARCHAR(40) NOT NULL DEFAULT '',
+  host VARCHAR(200) NOT NULL DEFAULT '',
+  model VARCHAR(100) NOT NULL DEFAULT '',
+  tool VARCHAR(100) NOT NULL DEFAULT '',
+  action VARCHAR(16) NOT NULL,
+  message_id VARCHAR(40) NOT NULL DEFAULT '',
+  message_type VARCHAR(20) NOT NULL DEFAULT '',
+  stage VARCHAR(40) NOT NULL DEFAULT '',
+  task_key VARCHAR(40) NOT NULL DEFAULT '',
+  attempt INT NOT NULL DEFAULT 0,
+  connected BOOLEAN NOT NULL,
+  outcome VARCHAR(16) NOT NULL,
+  http_status INT NULL,
+  will_retry BOOLEAN NOT NULL DEFAULT FALSE,
+  error TEXT NULL,
+  detail JSON NULL,
+  duration_ms INT NOT NULL DEFAULT 0,
+  source VARCHAR(100) NOT NULL DEFAULT '',
+  UNIQUE KEY uq_poa_agent_calls_record (record_id),
+  KEY ix_poa_agent_calls_request (request_id, at),
+  KEY ix_poa_agent_calls_agent (agent, at),
+  KEY ix_poa_agent_calls_outcome (outcome, at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

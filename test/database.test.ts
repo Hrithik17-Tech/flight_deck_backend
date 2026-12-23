@@ -13,9 +13,9 @@ import { SEAT_ACCOUNTS } from '../src/users/seats.js';
 import { countUsers, findUserByUsername, listAccounts, setPassword } from '../src/users/usersRepo.js';
 import { freshDatabase, testDb } from './helpers.js';
 
-const ALL_MIGRATIONS = ['001_flightdeck.sql', '002_zinghr_people.sql', '003_users_access.sql'];
+const ALL_MIGRATIONS = ['001_flightdeck.sql', '002_zinghr_people.sql', '003_users_access.sql', '004_poa_agent_calls.sql'];
 const TABLES = [
-  'architecture_runs', 'audit_log', 'flightdeck_migrations', 'poa_request_events', 'poa_requests', 'radar_automations', 'radar_context_chunks',
+  'architecture_runs', 'audit_log', 'flightdeck_migrations', 'poa_agent_calls', 'poa_request_events', 'poa_requests', 'radar_automations', 'radar_context_chunks',
   'radar_context_sources', 'radar_idea_events', 'radar_ideas', 'radar_news_seen', 'radar_rejected_cards', 'radar_runs', 'radar_signals', 'screen_access', 'sessions', 'users',
 ];
 
